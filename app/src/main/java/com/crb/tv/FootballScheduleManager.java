@@ -728,16 +728,47 @@ public final class FootballScheduleManager {
                 return indoList;
             }
         }
+
+        List<FootballMatch> out = new ArrayList<>();
+        SimpleDateFormat fmt = new SimpleDateFormat("yyyyMMdd", Locale.US);
+        fmt.setTimeZone(TimeZone.getTimeZone("GMT+7"));
+        long now = System.currentTimeMillis();
+        int safeBack = Math.min(10, Math.max(3, daysBack));
+        int safeAhead = Math.min(10, Math.max(3, daysAhead));
+        String start = fmt.format(new Date(now - safeBack * 86400000L));
+        String end = fmt.format(new Date(now + safeAhead * 86400000L));
+
+        String[] urlsToTry = new String[]{
+                "https://site.api.espn.com/apis/site/v2/sports/soccer/" + leagueSlug + "/scoreboard?dates=" + start + "-" + end,
+                "https://site.api.espn.com/apis/site/v2/sports/soccer/" + leagueSlug + "/scoreboard"
+        };
+
+        for (String urlStr : urlsToTry) {
+            List<FootballMatch> parsed = fetchEspnScoreboardUrl(urlStr, leagueName, leagueSlug, group);
+            for (FootballMatch m : parsed) {
+                addUniqueMatch(out, m);
+            }
+            if (!out.isEmpty()) {
+                break;
+            }
+        }
+
+        if (out.isEmpty()) {
+            synchronized (this) {
+                for (FootballMatch m : matches) {
+                    if (leagueSlug.equalsIgnoreCase(m.leagueSlug)) {
+                        addUniqueMatch(out, m);
+                    }
+                }
+            }
+        }
+        return out;
+    }
+
+    private List<FootballMatch> fetchEspnScoreboardUrl(String urlStr, String leagueName, String leagueSlug, String group) {
         List<FootballMatch> out = new ArrayList<>();
         HttpURLConnection conn = null;
         try {
-            SimpleDateFormat fmt = new SimpleDateFormat("yyyyMMdd", Locale.US);
-            fmt.setTimeZone(TimeZone.getTimeZone("GMT+7"));
-            long now = System.currentTimeMillis();
-            String start = fmt.format(new Date(now - daysBack * 86400000L));
-            String end = fmt.format(new Date(now + daysAhead * 86400000L));
-            String urlStr = "https://site.api.espn.com/apis/site/v2/sports/soccer/"
-                    + leagueSlug + "/scoreboard?dates=" + start + "-" + end;
             conn = (HttpURLConnection) new URL(urlStr).openConnection();
             conn.setRequestMethod("GET");
             conn.setConnectTimeout(6500);
@@ -819,13 +850,29 @@ public final class FootballScheduleManager {
         return out;
     }
 
+    public static boolean matchesTeamSmart(String teamName, String favTeam) {
+        if (teamName == null || favTeam == null) return false;
+        String t = teamName.toLowerCase(Locale.US).trim();
+        String f = favTeam.toLowerCase(Locale.US).trim();
+        if (f.isEmpty()) return false;
+        if (t.contains(f) || f.contains(t)) return true;
+
+        if (f.contains("man united") && (t.contains("man utd") || t.contains("manchester united") || t.contains("manchester utd"))) return true;
+        if (f.contains("man city") && (t.contains("manchester city") || t.contains("man. city"))) return true;
+        if (f.contains("psg") && (t.contains("paris") || t.contains("saint-germain"))) return true;
+        if (f.contains("inter milan") && (t.contains("inter") || t.contains("internazionale"))) return true;
+        if (f.contains("ac milan") && t.equals("milan")) return true;
+        if (f.contains("bayern") && t.contains("bayern")) return true;
+        if (f.contains("real madrid") && t.contains("madrid")) return true;
+        return false;
+    }
+
     public List<FootballMatch> filterMatchesByTeam(List<FootballMatch> source, String teamKeyword) {
         List<FootballMatch> out = new ArrayList<>();
         if (source == null || teamKeyword == null) return out;
-        String kw = teamKeyword.toLowerCase(Locale.US).trim();
         for (FootballMatch m : source) {
-            if (m.homeTeam.toLowerCase(Locale.US).contains(kw)
-                    || m.awayTeam.toLowerCase(Locale.US).contains(kw)) {
+            if (matchesTeamSmart(m.homeTeam, teamKeyword)
+                    || matchesTeamSmart(m.awayTeam, teamKeyword)) {
                 out.add(m);
             }
         }
