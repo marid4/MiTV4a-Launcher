@@ -3609,6 +3609,13 @@ public final class MainActivity extends Activity implements AppAdapter.OnAppInte
                                     else upcomingEuro.add(m);
                                 }
                                 if (upcomingEuro.isEmpty()) {
+                                    for (FootballScheduleManager.FootballMatch m : euroLeagueMatches) {
+                                        if (!"RESULT".equals(m.matchCategory)) {
+                                            upcomingEuro.add(m);
+                                        }
+                                    }
+                                }
+                                if (upcomingEuro.isEmpty()) {
                                     addDashSubNote(col1, "Belum ada jadwal terdekat.", 0xFF94A3B8, density);
                                 } else {
                                     for (int i = 0; i < Math.min(4, upcomingEuro.size()); i++) {
@@ -3617,6 +3624,13 @@ public final class MainActivity extends Activity implements AppAdapter.OnAppInte
                                     }
                                 }
                                 addDashSectionTag(col1, "HASIL", density);
+                                if (resultsEuro.isEmpty()) {
+                                    for (FootballScheduleManager.FootballMatch m : euroLeagueMatches) {
+                                        if ("RESULT".equals(m.matchCategory)) {
+                                            resultsEuro.add(m);
+                                        }
+                                    }
+                                }
                                 if (resultsEuro.isEmpty()) {
                                     addDashSubNote(col1, "Belum ada hasil terbaru.", 0xFF94A3B8, density);
                                 } else {
@@ -3637,7 +3651,7 @@ public final class MainActivity extends Activity implements AppAdapter.OnAppInte
                                     int shown = 0;
                                     boolean favShown = false;
                                     for (FootballScheduleManager.StandingRow r : euroStandings) {
-                                        boolean isFav = r.teamName.toLowerCase(Locale.US).contains(favKw);
+                                        boolean isFav = FootballScheduleManager.matchesTeamSmart(r.teamName, config.favoriteEuroTeam);
                                         if (shown < 12 || isFav || r.rank >= euroStandings.size() - 1) {
                                             addDashTableRow(col2, String.valueOf(r.rank), r.teamName, r.points, isFav, density);
                                             shown++;
@@ -3668,7 +3682,7 @@ public final class MainActivity extends Activity implements AppAdapter.OnAppInte
                                 if (!indoStandings.isEmpty()) {
                                     for (int i = 0; i < Math.min(6, indoStandings.size()); i++) {
                                         FootballScheduleManager.StandingRow r = indoStandings.get(i);
-                                        boolean isFav = r.teamName.toLowerCase(Locale.US).contains(indoKw);
+                                        boolean isFav = FootballScheduleManager.matchesTeamSmart(r.teamName, config.favoriteIndoTeam);
                                         addDashTableRow(col4, String.valueOf(r.rank), r.teamName, r.points, isFav, density);
                                     }
                                 }
@@ -3679,6 +3693,16 @@ public final class MainActivity extends Activity implements AppAdapter.OnAppInte
                                 for (FootballScheduleManager.FootballMatch m : favIndoMatches) {
                                     if ("RESULT".equals(m.matchCategory)) resIndo.add(m);
                                     else upIndo.add(m);
+                                }
+                                if (upIndo.isEmpty()) {
+                                    for (FootballScheduleManager.FootballMatch m : indoMatchesAll) {
+                                        if (!"RESULT".equals(m.matchCategory)) upIndo.add(m);
+                                    }
+                                }
+                                if (resIndo.isEmpty()) {
+                                    for (FootballScheduleManager.FootballMatch m : indoMatchesAll) {
+                                        if ("RESULT".equals(m.matchCategory)) resIndo.add(m);
+                                    }
                                 }
                                 addDashSectionTag(col4, "JADWAL", density);
                                 if (upIndo.isEmpty()) {
@@ -3693,7 +3717,7 @@ public final class MainActivity extends Activity implements AppAdapter.OnAppInte
                                 if (resIndo.isEmpty()) {
                                     addDashSubNote(col4, "Belum ada hasil terbaru.", 0xFF94A3B8, density);
                                 } else {
-                                    for (int i = Math.max(0, resIndo.size() - 2); i < resIndo.size(); i++) {
+                                    for (int i = Math.max(0, resIndo.size() - 3); i < resIndo.size(); i++) {
                                         FootballScheduleManager.FootballMatch m = resIndo.get(i);
                                         addDashResultRow(col4, "", m.getDisplayHeadline(), m.kickoffWibFormatted, density);
                                     }
