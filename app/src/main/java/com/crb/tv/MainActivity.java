@@ -4265,6 +4265,18 @@ public final class MainActivity extends Activity implements AppAdapter.OnAppInte
         col.addView(tv);
     }
 
+    private void addStandingCell(LinearLayout parent, String text, float weight, int color, boolean bold, int gravity) {
+        TextView tv = new TextView(this);
+        tv.setLayoutParams(new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, weight));
+        tv.setText(text);
+        tv.setTextColor(color);
+        tv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f);
+        tv.setGravity(gravity);
+        tv.setSingleLine(true);
+        if (bold) tv.setTypeface(Typeface.DEFAULT_BOLD);
+        parent.addView(tv);
+    }
+
     private void addDashSubNote(LinearLayout col, String text, int color, float density) {
         TextView tv = new TextView(this);
         tv.setText(text);
