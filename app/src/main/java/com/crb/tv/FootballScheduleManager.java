@@ -7,6 +7,7 @@ import java.io.BufferedReader;
 import java.io.InputStreamReader;
 import java.net.HttpURLConnection;
 import java.net.URL;
+import java.net.URLEncoder;
 import java.text.SimpleDateFormat;
 import java.util.ArrayList;
 import java.util.Calendar;
@@ -1104,5 +1105,151 @@ public final class FootballScheduleManager {
         rows.add(new StandingRow(7, "Bhayangkara FC", "", "10", "3", "6", "1", "+2", "15"));
         rows.add(new StandingRow(8, "Persebaya Surabaya", "", "10", "3", "5", "2", "+2", "14"));
         return rows;
+    }
+
+    public static String buildGoogleSearchSportsUrl(String subject, String tab) {
+        String base = (subject == null || subject.trim().isEmpty()) ? "jadwal bola hari ini" : subject.trim();
+        String query;
+        if ("MATCH".equalsIgnoreCase(tab)) {
+            query = "jadwal dan hasil pertandingan " + base;
+        } else if ("TABLE".equalsIgnoreCase(tab)) {
+            query = "klasemen " + base;
+        } else {
+            query = base + " overview jadwal klasemen";
+        }
+        try {
+            return "https://www.google.com/search?q=" + URLEncoder.encode(query, "UTF-8") + "&hl=id&gl=ID";
+        } catch (Exception e) {
+            return "https://www.google.com/search?q=jadwal+bola+hari+ini&hl=id&gl=ID";
+        }
+    }
+
+    public void refreshFromGoogleSearchSync(String favEuroTeam, String favIndoTeam) {
+        List<FootballMatch> fetched = new ArrayList<>();
+
+        // 1. Ambil skor & jadwal live terkini (Eropa, Liga 1, UCL, UEFA, Asia, MotoGP)
+        fetchEspnSoccerScoreboard("eng.1", "Premier League", FILTER_TOP5, fetched);
+        fetchEspnSoccerScoreboard("esp.1", "LaLiga", FILTER_TOP5, fetched);
+        fetchEspnSoccerScoreboard("ita.1", "Serie A", FILTER_TOP5, fetched);
+        fetchEspnSoccerScoreboard("ger.1", "Bundesliga", FILTER_TOP5, fetched);
+        fetchEspnSoccerScoreboard("fra.1", "Ligue 1", FILTER_TOP5, fetched);
+        for (FootballMatch m : fetchIndonesiaLiga1MatchesSync()) {
+            addUniqueMatch(fetched, m);
+        }
+        fetchEspnSoccerScoreboard("uefa.champions", "Liga Champions", FILTER_UCL, fetched);
+        fetchEspnSoccerScoreboard("uefa.europa", "Liga Europa", FILTER_UEFA, fetched);
+        fetchEspnSoccerScoreboard("afc.champions", "AFC Champions", FILTER_ASIA, fetched);
+        fetchEspnMotoGpScoreboard(fetched);
+
+        // 2. Ambil berita & update bola terkini langsung dari Google Search / Google News RSS
+        List<String> googleHeadlines = new ArrayList<>();
+        String[] rssQueries = new String[]{
+                "jadwal bola hari ini hasil skor terbaru",
+                (favEuroTeam != null ? favEuroTeam : "Man United") + " jadwal hasil skor",
+                (favIndoTeam != null ? favIndoTeam : "Persib") + " BRI Liga 1 jadwal hasil"
+        };
+        for (String q : rssQueries) {
+            fetchGoogleNewsRssItems(q, googleHeadlines);
+        }
+
+        if (!googleHeadlines.isEmpty()) {
+            StringBuilder newsSb = new StringBuilder("Google Sports: ");
+            int limit = Math.min(8, googleHeadlines.size());
+            for (int i = 0; i < limit; i++) {
+                if (i > 0) newsSb.append("  *  ");
+                newsSb.append(googleHeadlines.get(i));
+            }
+            latestNewsSummary = newsSb.toString();
+
+            // Tambahkan headline Google terbaru ke kartu jika belum ada
+            long nowMs = System.currentTimeMillis();
+            for (int i = 0; i < Math.min(4, googleHeadlines.size()); i++) {
+                String hl = googleHeadlines.get(i);
+                addUniqueMatch(fetched, new FootballMatch(
+                        "Google Search Update", "google.news", FILTER_ALL, "UPCOMING",
+                        hl, "", "", "", "-", "-", "GOOGLE",
+                        nowMs + (i * 60000L), "Update Terkini Google Search", "GOOGLE"
+                ));
+            }
+        }
+
+        if (!fetched.isEmpty()) {
+            Collections.sort(fetched, new Comparator<FootballMatch>() {
+                @Override
+                public int compare(FootballMatch a, FootballMatch b) {
+                    int catA = categoryPriority(a.matchCategory);
+                    int catB = categoryPriority(b.matchCategory);
+                    if (catA != catB) return Integer.compare(catA, catB);
+                    if ("RESULT".equalsIgnoreCase(a.matchCategory)) {
+                        return Long.compare(b.kickoffEpochMillis, a.kickoffEpochMillis);
+                    }
+                    return Long.compare(a.kickoffEpochMillis, b.kickoffEpochMillis);
+                }
+            });
+
+            Calendar nowWib = Calendar.getInstance(TimeZone.getTimeZone("GMT+7"));
+            String syncStamp = String.format(Locale.US, "%02d:%02d",
+                    nowWib.get(Calendar.HOUR_OF_DAY), nowWib.get(Calendar.MINUTE));
+
+            synchronized (this) {
+                matches.clear();
+                matches.addAll(fetched);
+                currentIndex = 0;
+                hasOnlineSyncSucceeded = true;
+                lastSyncTimeWib = syncStamp;
+            }
+        }
+    }
+
+    private void fetchGoogleNewsRssItems(String query, List<String> outHeadlines) {
+        HttpURLConnection conn = null;
+        try {
+            String urlStr = "https://news.google.com/rss/search?q="
+                    + URLEncoder.encode(query, "UTF-8")
+                    + "&hl=id&gl=ID&ceid=ID:id";
+            conn = (HttpURLConnection) new URL(urlStr).openConnection();
+            conn.setRequestMethod("GET");
+            conn.setConnectTimeout(6500);
+            conn.setReadTimeout(6500);
+            conn.setRequestProperty("User-Agent", "Mozilla/5.0 (Linux; Android 9) AppleWebKit/537.36 Chrome/120.0.0.0 Safari/537.36");
+            if (conn.getResponseCode() == 200) {
+                BufferedReader br = new BufferedReader(new InputStreamReader(conn.getInputStream(), "UTF-8"));
+                StringBuilder sb = new StringBuilder();
+                String line;
+                while ((line = br.readLine()) != null) sb.append(line);
+                br.close();
+
+                String xml = sb.toString();
+                int pos = 0;
+                int count = 0;
+                while (count < 5) {
+                    int itemStart = xml.indexOf("<item>", pos);
+                    if (itemStart == -1) break;
+                    int tStart = xml.indexOf("<title>", itemStart);
+                    int tEnd = xml.indexOf("</title>", tStart);
+                    if (tStart != -1 && tEnd != -1) {
+                        String rawTitle = xml.substring(tStart + 7, tEnd)
+                                .replace("<![CDATA[", "")
+                                .replace("]]>", "")
+                                .replace("&amp;", "&")
+                                .replace("&quot;", "\"")
+                                .replace("&#39;", "'");
+                        int dashIdx = rawTitle.lastIndexOf(" - ");
+                        if (dashIdx > 10) {
+                            rawTitle = rawTitle.substring(0, dashIdx);
+                        }
+                        String clean = sanitizeAscii(rawTitle);
+                        if (!clean.isEmpty() && !outHeadlines.contains(clean)) {
+                            outHeadlines.add(clean);
+                            count++;
+                        }
+                    }
+                    pos = (tEnd != -1) ? tEnd + 8 : itemStart + 6;
+                }
+            }
+        } catch (Exception ignored) {
+        } finally {
+            if (conn != null) conn.disconnect();
+        }
     }
 }
