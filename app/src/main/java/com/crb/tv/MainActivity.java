@@ -3507,117 +3507,347 @@ public final class MainActivity extends Activity implements AppAdapter.OnAppInte
 
         LinearLayout rootDlg = new LinearLayout(this);
         rootDlg.setOrientation(LinearLayout.VERTICAL);
-        rootDlg.setPadding((int) (12 * density), (int) (10 * density), (int) (12 * density), (int) (8 * density));
-        rootDlg.setBackgroundColor(Color.TRANSPARENT);
+        rootDlg.setPadding((int) (14 * density), (int) (12 * density), (int) (14 * density), (int) (10 * density));
+        GradientDrawable rootBg = new GradientDrawable();
+        rootBg.setCornerRadius(16f * density);
+        rootBg.setColor(0xF018191D);
+        rootBg.setStroke((int) (1f * density), 0x33FFFFFF);
+        rootDlg.setBackground(rootBg);
 
-        // Baris 1: Judul & 3 Tab Utama Google Search (OVERVIEW, MATCH, TABLE)
+        // Baris 1: 3 Tab Utama (OVERVIEW, MATCH, TABLE) + Pilihan Liga/Tim + Refresh
         LinearLayout topCtrl = new LinearLayout(this);
         topCtrl.setOrientation(LinearLayout.HORIZONTAL);
         topCtrl.setGravity(Gravity.CENTER_VERTICAL);
         LinearLayout.LayoutParams tcLp = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        tcLp.bottomMargin = (int) (6 * density);
+        tcLp.bottomMargin = (int) (8 * density);
         topCtrl.setLayoutParams(tcLp);
 
-        TextView titleTv = new TextView(this);
-        titleTv.setText("GOOGLE SPORTS");
-        titleTv.setTextColor(0xFFFDE047);
-        titleTv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f);
-        titleTv.setTypeface(Typeface.DEFAULT_BOLD);
-        titleTv.setLayoutParams(new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
-        topCtrl.addView(titleTv);
+        final TextView tabOverview = createGoogleSportsTab("OVERVIEW", density);
+        final TextView tabMatch = createGoogleSportsTab("MATCH", density);
+        final TextView tabTable = createGoogleSportsTab("TABLE", density);
 
-        final TextView tabOverview = createGlassPillButton("OVERVIEW", 0xFF38BDF8, density);
-        final TextView tabMatch = createGlassPillButton("MATCH", 0xFF34D399, density);
-        final TextView tabTable = createGlassPillButton("TABLE", 0xFFFBBF24, density);
-        final TextView btnPickTeams = createGlassPillButton("Tim Favorit", 0xFFA855F7, density);
-        final TextView btnRefresh = createGlassPillButton("Refresh", 0xFF94A3B8, density);
+        View spacer = new View(this);
+        spacer.setLayoutParams(new LinearLayout.LayoutParams(0, 1, 1f));
+
+        final TextView btnLeaguePick = createGlassPillButton(
+                FootballScheduleManager.STANDINGS_LEAGUE_NAMES[selectedStandingsLeagueIdx], 0xFF60A5FA, density);
+        final TextView btnFavTeam = createGlassPillButton(
+                "Fav: " + config.favoriteEuroTeam, 0xFF34D399, density);
+        final TextView btnRefresh = createGlassPillButton("Refresh", 0xFFFBBF24, density);
+
         topCtrl.addView(tabOverview);
         topCtrl.addView(tabMatch);
         topCtrl.addView(tabTable);
-        topCtrl.addView(btnPickTeams);
+        topCtrl.addView(spacer);
+        topCtrl.addView(btnLeaguePick);
+        topCtrl.addView(btnFavTeam);
         topCtrl.addView(btnRefresh);
         rootDlg.addView(topCtrl);
 
-        // Baris 2: Pilihan Cepat Topik (Tim Favorit Eropa, Tim Liga 1, Liga Populer)
-        LinearLayout topicRow = new LinearLayout(this);
-        topicRow.setOrientation(LinearLayout.HORIZONTAL);
-        topicRow.setGravity(Gravity.CENTER_VERTICAL);
-        LinearLayout.LayoutParams trLp = new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        trLp.bottomMargin = (int) (8 * density);
-        topicRow.setLayoutParams(trLp);
+        // Konten Scrollable
+        ScrollView scroll = new ScrollView(this);
+        scroll.setBackgroundColor(Color.TRANSPARENT);
+        LinearLayout.LayoutParams scLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, (int) (435 * density));
+        scroll.setLayoutParams(scLp);
 
-        final TextView pillEuro = createGlassPillButton(config.favoriteEuroTeam, 0xFF38BDF8, density);
-        final TextView pillIndo = createGlassPillButton(config.favoriteIndoTeam, 0xFF34D399, density);
-        final TextView pillEpl = createGlassPillButton("Premier League", 0xFF60A5FA, density);
-        final TextView pillLiga1 = createGlassPillButton("BRI Liga 1", 0xFF10B981, density);
-        final TextView pillUcl = createGlassPillButton("Liga Champions", 0xFFF59E0B, density);
-        final TextView pillFifa = createGlassPillButton("Peringkat FIFA", 0xFFEC4899, density);
-        topicRow.addView(pillEuro);
-        topicRow.addView(pillIndo);
-        topicRow.addView(pillEpl);
-        topicRow.addView(pillLiga1);
-        topicRow.addView(pillUcl);
-        topicRow.addView(pillFifa);
-        rootDlg.addView(topicRow);
-
-        final TextView statusTv = new TextView(this);
-        statusTv.setText("Memuat Google Search Sports...");
-        statusTv.setTextColor(0xFFBAE6FD);
-        statusTv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 10f);
-        statusTv.setPadding((int) (4 * density), 0, 0, (int) (4 * density));
-        rootDlg.addView(statusTv);
-
-        // WebView Google Search Langsung (Selalu Update Real-Time)
-        final WebView webView = new WebView(this);
-        LinearLayout.LayoutParams wvLp = new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, (int) (415 * density));
-        webView.setLayoutParams(wvLp);
-        webView.setBackgroundColor(0xFF0F172A);
-        webView.setFocusable(true);
-        webView.setFocusableInTouchMode(true);
-
-        WebSettings ws = webView.getSettings();
-        ws.setJavaScriptEnabled(true);
-        ws.setDomStorageEnabled(true);
-        ws.setLoadWithOverviewMode(true);
-        ws.setUseWideViewPort(true);
-        ws.setBuiltInZoomControls(false);
-        ws.setUserAgentString("Mozilla/5.0 (Linux; Android 12; Pixel 6) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Mobile Safari/537.36");
+        final LinearLayout contentBox = new LinearLayout(this);
+        contentBox.setOrientation(LinearLayout.VERTICAL);
+        scroll.addView(contentBox);
+        rootDlg.addView(scroll);
 
         final String[] activeTab = new String[]{startOnTableTab ? "TABLE" : "OVERVIEW"};
-        final String[] activeSubject = new String[]{config.favoriteEuroTeam};
+        final List<FootballScheduleManager.FootballMatch> cachedLeagueMatches = new ArrayList<>();
+        final List<FootballScheduleManager.StandingRow> cachedStandings = new ArrayList<>();
 
-        webView.setWebViewClient(new WebViewClient() {
-            @Override
-            public void onPageStarted(WebView view, String url, Bitmap favicon) {
-                statusTv.setText("Memuat Google Search (" + activeTab[0] + "): " + activeSubject[0] + "...");
-            }
+        final Runnable[] renderRef = new Runnable[1];
 
-            @Override
-            public void onPageFinished(WebView view, String url) {
-                statusTv.setText("Google Search Live (" + activeTab[0] + ") | Topik: " + activeSubject[0]);
-            }
-        });
-        rootDlg.addView(webView);
-
-        final Runnable loadGoogleSports = new Runnable() {
+        final Runnable fetchAllData = new Runnable() {
             @Override
             public void run() {
-                String url = FootballScheduleManager.buildGoogleSearchSportsUrl(activeSubject[0], activeTab[0]);
-                webView.loadUrl(url);
+                contentBox.removeAllViews();
+                TextView loading = new TextView(MainActivity.this);
+                loading.setText("Memuat data terbaru Google Sports...");
+                loading.setTextColor(0xFF9AA0A6);
+                loading.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f);
+                loading.setPadding(0, (int) (20 * density), 0, (int) (20 * density));
+                loading.setGravity(Gravity.CENTER);
+                contentBox.addView(loading);
 
-                // Highlight tab aktif
+                bgExecutor.execute(new Runnable() {
+                    @Override
+                    public void run() {
+                        final String slug = FootballScheduleManager.STANDINGS_LEAGUE_SLUGS[selectedStandingsLeagueIdx];
+                        final String lname = FootballScheduleManager.STANDINGS_LEAGUE_NAMES[selectedStandingsLeagueIdx];
+                        final List<FootballScheduleManager.FootballMatch> lm =
+                                footballManager.fetchLeagueWindowMatchesSync(lname, slug, FootballScheduleManager.FILTER_ALL, 10, 10);
+                        final List<FootballScheduleManager.StandingRow> st =
+                                footballManager.fetchLeagueStandingsSync(slug);
+                        footballManager.refreshFromGoogleSearchSync(config.favoriteEuroTeam, config.favoriteIndoTeam);
+
+                        mainHandler.post(new Runnable() {
+                            @Override
+                            public void run() {
+                                cachedLeagueMatches.clear();
+                                if (!lm.isEmpty()) {
+                                    cachedLeagueMatches.addAll(lm);
+                                } else {
+                                    cachedLeagueMatches.addAll(footballManager.getMatches());
+                                }
+                                cachedStandings.clear();
+                                cachedStandings.addAll(st);
+                                rotateFootballMatchCard();
+                                updateRunningTextBar();
+                                if (renderRef[0] != null) renderRef[0].run();
+                            }
+                        });
+                    }
+                });
+            }
+        };
+
+        renderRef[0] = new Runnable() {
+            @Override
+            public void run() {
+                // Highlight Tab Aktif (garis bawah biru Google)
                 TextView[] tabs = new TextView[]{tabOverview, tabMatch, tabTable};
                 String[] names = new String[]{"OVERVIEW", "MATCH", "TABLE"};
                 for (int i = 0; i < tabs.length; i++) {
                     boolean active = names[i].equals(activeTab[0]);
-                    GradientDrawable gd = new GradientDrawable();
-                    gd.setCornerRadius(999f);
-                    gd.setColor(active ? 0xCC0284C7 : 0x441E293B);
-                    gd.setStroke((int) ((active ? 2.2f : 1.0f) * density), active ? 0xFFFDE047 : 0x55FFFFFF);
-                    tabs[i].setBackground(gd);
+                    tabs[i].setTextColor(active ? 0xFF8AB4F8 : 0xFF9AA0A6);
+                    GradientDrawable tBg = new GradientDrawable();
+                    tBg.setCornerRadius(8f * density);
+                    tBg.setColor(active ? 0x288AB4F8 : 0x00000000);
+                    if (active) {
+                        tBg.setStroke((int) (1.5f * density), 0xFF8AB4F8);
+                    }
+                    tabs[i].setBackground(tBg);
+                }
+
+                contentBox.removeAllViews();
+
+                if ("OVERVIEW".equals(activeTab[0])) {
+                    // 1. Tampilkan 3 Match Card (persis seperti gambar)
+                    int maxMatches = Math.min(3, cachedLeagueMatches.size());
+                    if (maxMatches == 0) {
+                        addDashSubNote(contentBox, "Belum ada pertandingan terbaru.", 0xFF9AA0A6, density);
+                    } else {
+                        for (int i = 0; i < maxMatches; i++) {
+                            contentBox.addView(buildGoogleMatchCard(cachedLeagueMatches.get(i), density));
+                        }
+                    }
+
+                    // 2. Tombol "More matches >"
+                    final LinearLayout moreBtn = new LinearLayout(MainActivity.this);
+                    moreBtn.setOrientation(LinearLayout.HORIZONTAL);
+                    moreBtn.setGravity(Gravity.CENTER);
+                    moreBtn.setPadding((int) (14 * density), (int) (10 * density), (int) (14 * density), (int) (10 * density));
+                    moreBtn.setFocusable(true);
+                    moreBtn.setClickable(true);
+                    LinearLayout.LayoutParams mbLp = new LinearLayout.LayoutParams(
+                            ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+                    mbLp.topMargin = (int) (4 * density);
+                    mbLp.bottomMargin = (int) (6 * density);
+                    moreBtn.setLayoutParams(mbLp);
+
+                    final GradientDrawable mbNormal = new GradientDrawable();
+                    mbNormal.setCornerRadius(999f);
+                    mbNormal.setColor(0xFF28292D);
+                    final GradientDrawable mbFocus = new GradientDrawable();
+                    mbFocus.setCornerRadius(999f);
+                    mbFocus.setColor(0xFF35373C);
+                    mbFocus.setStroke((int) (1.8f * density), 0xFF8AB4F8);
+                    moreBtn.setBackground(mbNormal);
+                    moreBtn.setOnFocusChangeListener(new View.OnFocusChangeListener() {
+                        @Override
+                        public void onFocusChange(View v, boolean hasFocus) {
+                            v.setBackground(hasFocus ? mbFocus : mbNormal);
+                        }
+                    });
+                    TextView moreTxt = new TextView(MainActivity.this);
+                    moreTxt.setText("More matches   >");
+                    moreTxt.setTextColor(0xFFE8EAED);
+                    moreTxt.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f);
+                    moreTxt.setTypeface(Typeface.DEFAULT_BOLD);
+                    moreBtn.addView(moreTxt);
+                    moreBtn.setOnClickListener(new View.OnClickListener() {
+                        @Override
+                        public void onClick(View v) {
+                            activeTab[0] = "MATCH";
+                            renderRef[0].run();
+                        }
+                    });
+                    contentBox.addView(moreBtn);
+
+                    // 3. Keterangan Zona Waktu WIB
+                    TextView tzNote = new TextView(MainActivity.this);
+                    tzNote.setText("All times are in Western Indonesia Time");
+                    tzNote.setTextColor(0xFF9AA0A6);
+                    tzNote.setTextSize(TypedValue.COMPLEX_UNIT_SP, 10.5f);
+                    tzNote.setPadding((int) (2 * density), 0, 0, (int) (10 * density));
+                    contentBox.addView(tzNote);
+
+                    // 4. Dua Kolom Bawah: Kiri = Table >, Kanan = Predictions (Top 3 Klasemen)
+                    LinearLayout bottomSplit = new LinearLayout(MainActivity.this);
+                    bottomSplit.setOrientation(LinearLayout.HORIZONTAL);
+                    bottomSplit.setBaselineAligned(false);
+
+                    // KIRI: Card Table >
+                    LinearLayout leftCard = createGoogleSectionCard(density, true);
+                    leftCard.setFocusable(true);
+                    leftCard.setClickable(true);
+                    leftCard.setOnClickListener(new View.OnClickListener() {
+                        @Override
+                        public void onClick(View v) {
+                            activeTab[0] = "TABLE";
+                            renderRef[0].run();
+                        }
+                    });
+
+                    LinearLayout tblHdr = new LinearLayout(MainActivity.this);
+                    tblHdr.setOrientation(LinearLayout.HORIZONTAL);
+                    tblHdr.setGravity(Gravity.CENTER_VERTICAL);
+                    tblHdr.setPadding(0, 0, 0, (int) (8 * density));
+                    TextView tblTitle = new TextView(MainActivity.this);
+                    tblTitle.setText("Table");
+                    tblTitle.setTextColor(0xFFE8EAED);
+                    tblTitle.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f);
+                    tblTitle.setTypeface(Typeface.DEFAULT_BOLD);
+                    tblTitle.setLayoutParams(new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+                    TextView tblArrow = new TextView(MainActivity.this);
+                    tblArrow.setText(">");
+                    tblArrow.setTextColor(0xFF9AA0A6);
+                    tblArrow.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f);
+                    tblHdr.addView(tblTitle);
+                    tblHdr.addView(tblArrow);
+                    leftCard.addView(tblHdr);
+
+                    int topShow = Math.min(5, cachedStandings.size());
+                    for (int i = 0; i < topShow; i++) {
+                        FootballScheduleManager.StandingRow r = cachedStandings.get(i);
+                        leftCard.addView(buildGoogleMiniTableRow(r, density));
+                    }
+                    if (topShow == 0) {
+                        addDashSubNote(leftCard, "Klasemen tidak tersedia.", 0xFF9AA0A6, density);
+                    }
+                    bottomSplit.addView(leftCard);
+
+                    // KANAN: Card Predictions (Who will win?) + Info Tim Favorit
+                    LinearLayout rightCol = new LinearLayout(MainActivity.this);
+                    rightCol.setOrientation(LinearLayout.VERTICAL);
+                    rightCol.setLayoutParams(new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+
+                    LinearLayout predCard = createGoogleSectionCard(density, false);
+                    TextView predTitle = new TextView(MainActivity.this);
+                    predTitle.setText("Predictions");
+                    predTitle.setTextColor(0xFFE8EAED);
+                    predTitle.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f);
+                    predTitle.setTypeface(Typeface.DEFAULT_BOLD);
+                    predCard.addView(predTitle);
+
+                    TextView predSub = new TextView(MainActivity.this);
+                    predSub.setText("Who will win?");
+                    predSub.setTextColor(0xFF9AA0A6);
+                    predSub.setTextSize(TypedValue.COMPLEX_UNIT_SP, 10.5f);
+                    predSub.setPadding(0, (int) (2 * density), 0, (int) (8 * density));
+                    predCard.addView(predSub);
+
+                    int[] probs = new int[]{24, 19, 15};
+                    for (int i = 0; i < Math.min(3, cachedStandings.size()); i++) {
+                        FootballScheduleManager.StandingRow r = cachedStandings.get(i);
+                        predCard.addView(buildGooglePredictionRow(r.teamName, r.logoUrl, probs[i] + "%", density));
+                    }
+                    rightCol.addView(predCard);
+
+                    LinearLayout favCard = createGoogleSectionCard(density, false);
+                    LinearLayout.LayoutParams fcLp = (LinearLayout.LayoutParams) favCard.getLayoutParams();
+                    fcLp.topMargin = (int) (8 * density);
+                    favCard.setLayoutParams(fcLp);
+                    TextView favHdr = new TextView(MainActivity.this);
+                    favHdr.setText("Tim Favorit Anda");
+                    favHdr.setTextColor(0xFFE8EAED);
+                    favHdr.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f);
+                    favHdr.setTypeface(Typeface.DEFAULT_BOLD);
+                    favCard.addView(favHdr);
+                    TextView favBody = new TextView(MainActivity.this);
+                    favBody.setText("Eropa: " + config.favoriteEuroTeam + "  |  Liga 1: " + config.favoriteIndoTeam);
+                    favBody.setTextColor(0xFF9AA0A6);
+                    favBody.setTextSize(TypedValue.COMPLEX_UNIT_SP, 10.5f);
+                    favBody.setPadding(0, (int) (4 * density), 0, 0);
+                    favCard.addView(favBody);
+                    rightCol.addView(favCard);
+
+                    bottomSplit.addView(rightCol);
+                    contentBox.addView(bottomSplit);
+
+                } else if ("MATCH".equals(activeTab[0])) {
+                    if (cachedLeagueMatches.isEmpty()) {
+                        addDashSubNote(contentBox, "Belum ada jadwal pertandingan.", 0xFF9AA0A6, density);
+                    } else {
+                        for (FootballScheduleManager.FootballMatch m : cachedLeagueMatches) {
+                            contentBox.addView(buildGoogleMatchCard(m, density));
+                        }
+                    }
+                } else if ("TABLE".equals(activeTab[0])) {
+                    LinearLayout tblCard = createGoogleSectionCard(density, false);
+                    LinearLayout hdr = new LinearLayout(MainActivity.this);
+                    hdr.setOrientation(LinearLayout.HORIZONTAL);
+                    hdr.setPadding(0, 0, 0, (int) (6 * density));
+                    addStandingCell(hdr, "#", 0.45f, 0xFF9AA0A6, true, Gravity.CENTER);
+                    addStandingCell(hdr, "Club", 2.4f, 0xFF9AA0A6, true, Gravity.LEFT);
+                    addStandingCell(hdr, "MP", 0.55f, 0xFF9AA0A6, true, Gravity.CENTER);
+                    addStandingCell(hdr, "W/D/L", 1.1f, 0xFF9AA0A6, true, Gravity.CENTER);
+                    addStandingCell(hdr, "GD", 0.65f, 0xFF9AA0A6, true, Gravity.CENTER);
+                    addStandingCell(hdr, "Pts", 0.7f, 0xFF9AA0A6, true, Gravity.RIGHT);
+                    tblCard.addView(hdr);
+
+                    if (cachedStandings.isEmpty()) {
+                        addDashSubNote(tblCard, "Klasemen tidak tersedia untuk liga ini.", 0xFF9AA0A6, density);
+                    } else {
+                        for (FootballScheduleManager.StandingRow r : cachedStandings) {
+                            LinearLayout row = new LinearLayout(MainActivity.this);
+                            row.setOrientation(LinearLayout.HORIZONTAL);
+                            row.setGravity(Gravity.CENTER_VERTICAL);
+                            row.setPadding((int) (4 * density), (int) (6 * density), (int) (4 * density), (int) (6 * density));
+                            boolean isFav = FootballScheduleManager.matchesTeamSmart(r.teamName, config.favoriteEuroTeam)
+                                    || FootballScheduleManager.matchesTeamSmart(r.teamName, config.favoriteIndoTeam);
+                            if (isFav) {
+                                GradientDrawable hl = new GradientDrawable();
+                                hl.setCornerRadius(6f * density);
+                                hl.setColor(0x338AB4F8);
+                                row.setBackground(hl);
+                            }
+
+                            addStandingCell(row, String.valueOf(r.rank), 0.45f, 0xFFE8EAED, true, Gravity.CENTER);
+                            LinearLayout teamCell = new LinearLayout(MainActivity.this);
+                            teamCell.setOrientation(LinearLayout.HORIZONTAL);
+                            teamCell.setGravity(Gravity.CENTER_VERTICAL);
+                            teamCell.setLayoutParams(new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 2.4f));
+                            ImageView logo = new ImageView(MainActivity.this);
+                            LinearLayout.LayoutParams lLp = new LinearLayout.LayoutParams((int) (18 * density), (int) (18 * density));
+                            lLp.rightMargin = (int) (6 * density);
+                            logo.setLayoutParams(lLp);
+                            loadClubLogoIntoView(r.logoUrl, logo);
+                            teamCell.addView(logo);
+                            TextView tName = new TextView(MainActivity.this);
+                            tName.setText(r.teamName);
+                            tName.setTextColor(isFav ? 0xFF8AB4F8 : 0xFFE8EAED);
+                            tName.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.5f);
+                            if (isFav) tName.setTypeface(Typeface.DEFAULT_BOLD);
+                            tName.setSingleLine(true);
+                            tName.setEllipsize(TextUtils.TruncateAt.END);
+                            teamCell.addView(tName);
+                            row.addView(teamCell);
+
+                            addStandingCell(row, r.played, 0.55f, 0xFF9AA0A6, false, Gravity.CENTER);
+                            addStandingCell(row, r.won + "/" + r.drawn + "/" + r.lost, 1.1f, 0xFF9AA0A6, false, Gravity.CENTER);
+                            addStandingCell(row, r.gd, 0.65f, 0xFF9AA0A6, false, Gravity.CENTER);
+                            addStandingCell(row, r.points, 0.7f, 0xFFE8EAED, true, Gravity.RIGHT);
+                            tblCard.addView(row);
+                        }
+                    }
+                    contentBox.addView(tblCard);
                 }
             }
         };
@@ -3626,45 +3856,21 @@ public final class MainActivity extends Activity implements AppAdapter.OnAppInte
             @Override
             public void onClick(View v) {
                 activeTab[0] = "OVERVIEW";
-                loadGoogleSports.run();
+                renderRef[0].run();
             }
         });
         tabMatch.setOnClickListener(new View.OnClickListener() {
             @Override
             public void onClick(View v) {
                 activeTab[0] = "MATCH";
-                loadGoogleSports.run();
+                renderRef[0].run();
             }
         });
         tabTable.setOnClickListener(new View.OnClickListener() {
             @Override
             public void onClick(View v) {
                 activeTab[0] = "TABLE";
-                loadGoogleSports.run();
-            }
-        });
-
-        View.OnClickListener topicClick = new View.OnClickListener() {
-            @Override
-            public void onClick(View v) {
-                if (v instanceof TextView) {
-                    activeSubject[0] = ((TextView) v).getText().toString();
-                    loadGoogleSports.run();
-                }
-            }
-        };
-        pillEuro.setOnClickListener(topicClick);
-        pillIndo.setOnClickListener(topicClick);
-        pillEpl.setOnClickListener(topicClick);
-        pillLiga1.setOnClickListener(topicClick);
-        pillUcl.setOnClickListener(topicClick);
-        pillFifa.setOnClickListener(topicClick);
-
-        btnRefresh.setOnClickListener(new View.OnClickListener() {
-            @Override
-            public void onClick(View v) {
-                loadGoogleSports.run();
-                syncFootballMatchesAsync(true);
+                renderRef[0].run();
             }
         });
 
@@ -3675,23 +3881,30 @@ public final class MainActivity extends Activity implements AppAdapter.OnAppInte
         );
         try {
             if (dlg.getWindow() != null) {
-                int w = (int) (getResources().getDisplayMetrics().widthPixels * 0.96f);
+                int w = (int) (getResources().getDisplayMetrics().widthPixels * 0.88f);
                 dlg.getWindow().setLayout(w, ViewGroup.LayoutParams.WRAP_CONTENT);
             }
         } catch (Exception ignored) {
         }
-        dlg.setOnDismissListener(new DialogInterface.OnDismissListener() {
+
+        btnLeaguePick.setOnClickListener(new View.OnClickListener() {
             @Override
-            public void onDismiss(DialogInterface dialog) {
-                try {
-                    webView.stopLoading();
-                    webView.destroy();
-                } catch (Exception ignored) {
-                }
+            public void onClick(View v) {
+                AlertDialog.Builder lb = new AlertDialog.Builder(MainActivity.this)
+                        .setTitle("Pilih Liga")
+                        .setItems(FootballScheduleManager.STANDINGS_LEAGUE_NAMES, new DialogInterface.OnClickListener() {
+                            @Override
+                            public void onClick(DialogInterface d, int which) {
+                                selectedStandingsLeagueIdx = which;
+                                btnLeaguePick.setText(FootballScheduleManager.STANDINGS_LEAGUE_NAMES[which]);
+                                fetchAllData.run();
+                            }
+                        });
+                showTranslucentDialog(lb);
             }
         });
 
-        btnPickTeams.setOnClickListener(new View.OnClickListener() {
+        btnFavTeam.setOnClickListener(new View.OnClickListener() {
             @Override
             public void onClick(View v) {
                 dlg.dismiss();
@@ -3699,7 +3912,250 @@ public final class MainActivity extends Activity implements AppAdapter.OnAppInte
             }
         });
 
-        loadGoogleSports.run();
+        btnRefresh.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                fetchAllData.run();
+            }
+        });
+
+        fetchAllData.run();
+    }
+
+    private TextView createGoogleSportsTab(String label, float density) {
+        TextView tv = new TextView(this);
+        tv.setText(label);
+        tv.setTextColor(0xFF9AA0A6);
+        tv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.5f);
+        tv.setTypeface(Typeface.DEFAULT_BOLD);
+        tv.setPadding((int) (12 * density), (int) (6 * density), (int) (12 * density), (int) (6 * density));
+        tv.setFocusable(true);
+        tv.setFocusableInTouchMode(true);
+        tv.setClickable(true);
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        lp.rightMargin = (int) (6 * density);
+        tv.setLayoutParams(lp);
+        return tv;
+    }
+
+    private LinearLayout createGoogleSectionCard(float density, boolean rightGap) {
+        LinearLayout card = new LinearLayout(this);
+        card.setOrientation(LinearLayout.VERTICAL);
+        card.setPadding((int) (12 * density), (int) (10 * density), (int) (12 * density), (int) (10 * density));
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
+                rightGap ? 0 : ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT, rightGap ? 1f : 0f);
+        if (rightGap) lp.rightMargin = (int) (8 * density);
+        card.setLayoutParams(lp);
+        GradientDrawable bg = new GradientDrawable();
+        bg.setCornerRadius(14f * density);
+        bg.setColor(0xFF222327);
+        bg.setStroke((int) (1f * density), 0x22FFFFFF);
+        card.setBackground(bg);
+        return card;
+    }
+
+    private LinearLayout buildGoogleMatchCard(FootballScheduleManager.FootballMatch m, float density) {
+        LinearLayout card = new LinearLayout(this);
+        card.setOrientation(LinearLayout.HORIZONTAL);
+        card.setGravity(Gravity.CENTER_VERTICAL);
+        card.setPadding((int) (12 * density), (int) (10 * density), (int) (12 * density), (int) (10 * density));
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        lp.bottomMargin = (int) (8 * density);
+        card.setLayoutParams(lp);
+
+        GradientDrawable bg = new GradientDrawable();
+        bg.setCornerRadius(14f * density);
+        bg.setColor(0xFF242529);
+        bg.setStroke((int) (1f * density), 0x22FFFFFF);
+        card.setBackground(bg);
+
+        // Kiri: 2 Baris Tim + Logo + Skor
+        LinearLayout leftCol = new LinearLayout(this);
+        leftCol.setOrientation(LinearLayout.VERTICAL);
+        leftCol.setLayoutParams(new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+
+        int hScoreNum = -1, aScoreNum = -1;
+        try {
+            hScoreNum = Integer.parseInt(m.homeScore.trim());
+            aScoreNum = Integer.parseInt(m.awayScore.trim());
+        } catch (Exception ignored) {
+        }
+        boolean homeWon = hScoreNum > aScoreNum && hScoreNum >= 0;
+        boolean awayWon = aScoreNum > hScoreNum && aScoreNum >= 0;
+
+        leftCol.addView(buildGoogleTeamScoreRow(m.homeTeam, m.homeLogoUrl, m.homeScore, homeWon, density));
+        if (m.awayTeam != null && !m.awayTeam.trim().isEmpty()) {
+            View row2 = buildGoogleTeamScoreRow(m.awayTeam, m.awayLogoUrl, m.awayScore, awayWon, density);
+            LinearLayout.LayoutParams r2Lp = new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+            r2Lp.topMargin = (int) (6 * density);
+            row2.setLayoutParams(r2Lp);
+            leftCol.addView(row2);
+        }
+        card.addView(leftCol);
+
+        // Divider vertikal tipis
+        View divider = new View(this);
+        LinearLayout.LayoutParams dLp = new LinearLayout.LayoutParams(
+                (int) (1 * density), (int) (46 * density));
+        dLp.leftMargin = (int) (12 * density);
+        dLp.rightMargin = (int) (12 * density);
+        divider.setLayoutParams(dLp);
+        divider.setBackgroundColor(0x33FFFFFF);
+        card.addView(divider);
+
+        // Kanan: Status (FT / LIVE / Jam) + Tanggal + Pill Liga/Highlights
+        LinearLayout rightCol = new LinearLayout(this);
+        rightCol.setOrientation(LinearLayout.VERTICAL);
+        rightCol.setGravity(Gravity.CENTER);
+        rightCol.setLayoutParams(new LinearLayout.LayoutParams((int) (110 * density), ViewGroup.LayoutParams.WRAP_CONTENT));
+
+        TextView stTv = new TextView(this);
+        stTv.setText("RESULT".equalsIgnoreCase(m.matchCategory) ? "FT" : m.statusBadge);
+        stTv.setTextColor("LIVE".equalsIgnoreCase(m.matchCategory) ? 0xFFF87171 : 0xFFE8EAED);
+        stTv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.5f);
+        stTv.setTypeface(Typeface.DEFAULT_BOLD);
+        stTv.setGravity(Gravity.CENTER);
+        rightCol.addView(stTv);
+
+        TextView dtTv = new TextView(this);
+        dtTv.setText(m.kickoffWibFormatted);
+        dtTv.setTextColor(0xFF9AA0A6);
+        dtTv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 9.5f);
+        dtTv.setGravity(Gravity.CENTER);
+        dtTv.setSingleLine(true);
+        dtTv.setEllipsize(TextUtils.TruncateAt.END);
+        dtTv.setPadding(0, (int) (2 * density), 0, (int) (4 * density));
+        rightCol.addView(dtTv);
+
+        TextView hlBadge = new TextView(this);
+        hlBadge.setText(m.leagueName);
+        hlBadge.setTextColor(0xFF8AB4F8);
+        hlBadge.setTextSize(TypedValue.COMPLEX_UNIT_SP, 8.5f);
+        hlBadge.setGravity(Gravity.CENTER);
+        hlBadge.setSingleLine(true);
+        hlBadge.setEllipsize(TextUtils.TruncateAt.END);
+        hlBadge.setPadding((int) (8 * density), (int) (3 * density), (int) (8 * density), (int) (3 * density));
+        GradientDrawable hlBg = new GradientDrawable();
+        hlBg.setCornerRadius(6f * density);
+        hlBg.setColor(0x288AB4F8);
+        hlBadge.setBackground(hlBg);
+        rightCol.addView(hlBadge);
+
+        card.addView(rightCol);
+        return card;
+    }
+
+    private LinearLayout buildGoogleTeamScoreRow(String team, String logoUrl, String score, boolean isWinner, float density) {
+        LinearLayout row = new LinearLayout(this);
+        row.setOrientation(LinearLayout.HORIZONTAL);
+        row.setGravity(Gravity.CENTER_VERTICAL);
+
+        ImageView logo = new ImageView(this);
+        LinearLayout.LayoutParams lLp = new LinearLayout.LayoutParams((int) (22 * density), (int) (22 * density));
+        lLp.rightMargin = (int) (10 * density);
+        logo.setLayoutParams(lLp);
+        loadClubLogoIntoView(logoUrl, logo);
+        row.addView(logo);
+
+        TextView nameTv = new TextView(this);
+        nameTv.setText(team);
+        nameTv.setTextColor(isWinner ? 0xFFFFFFFF : 0xFFBDC1C6);
+        nameTv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f);
+        if (isWinner) nameTv.setTypeface(Typeface.DEFAULT_BOLD);
+        nameTv.setSingleLine(true);
+        nameTv.setEllipsize(TextUtils.TruncateAt.END);
+        nameTv.setLayoutParams(new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        row.addView(nameTv);
+
+        TextView scoreTv = new TextView(this);
+        scoreTv.setText((score == null || score.isEmpty()) ? "-" : score);
+        scoreTv.setTextColor(isWinner ? 0xFFFFFFFF : 0xFFBDC1C6);
+        scoreTv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f);
+        scoreTv.setTypeface(Typeface.DEFAULT_BOLD);
+        scoreTv.setPadding((int) (8 * density), 0, (int) (4 * density), 0);
+        row.addView(scoreTv);
+
+        TextView winArrow = new TextView(this);
+        winArrow.setText(isWinner ? "<" : " ");
+        winArrow.setTextColor(0xFFFFFFFF);
+        winArrow.setTextSize(TypedValue.COMPLEX_UNIT_SP, 10f);
+        winArrow.setTypeface(Typeface.DEFAULT_BOLD);
+        row.addView(winArrow);
+
+        return row;
+    }
+
+    private LinearLayout buildGoogleMiniTableRow(FootballScheduleManager.StandingRow r, float density) {
+        LinearLayout row = new LinearLayout(this);
+        row.setOrientation(LinearLayout.HORIZONTAL);
+        row.setGravity(Gravity.CENTER_VERTICAL);
+        row.setPadding(0, (int) (4 * density), 0, (int) (4 * density));
+
+        TextView rk = new TextView(this);
+        rk.setText(String.valueOf(r.rank));
+        rk.setTextColor(0xFFE8EAED);
+        rk.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f);
+        rk.setLayoutParams(new LinearLayout.LayoutParams((int) (18 * density), ViewGroup.LayoutParams.WRAP_CONTENT));
+        row.addView(rk);
+
+        ImageView logo = new ImageView(this);
+        LinearLayout.LayoutParams lLp = new LinearLayout.LayoutParams((int) (16 * density), (int) (16 * density));
+        lLp.rightMargin = (int) (6 * density);
+        logo.setLayoutParams(lLp);
+        loadClubLogoIntoView(r.logoUrl, logo);
+        row.addView(logo);
+
+        TextView nm = new TextView(this);
+        nm.setText(r.teamName);
+        nm.setTextColor(0xFFE8EAED);
+        nm.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f);
+        nm.setSingleLine(true);
+        nm.setEllipsize(TextUtils.TruncateAt.END);
+        nm.setLayoutParams(new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        row.addView(nm);
+
+        TextView pts = new TextView(this);
+        pts.setText(r.points + " pts.");
+        pts.setTextColor(0xFFE8EAED);
+        pts.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f);
+        pts.setTypeface(Typeface.DEFAULT_BOLD);
+        row.addView(pts);
+
+        return row;
+    }
+
+    private LinearLayout buildGooglePredictionRow(String team, String logoUrl, String pct, float density) {
+        LinearLayout row = new LinearLayout(this);
+        row.setOrientation(LinearLayout.HORIZONTAL);
+        row.setGravity(Gravity.CENTER_VERTICAL);
+        row.setPadding(0, (int) (3 * density), 0, (int) (3 * density));
+
+        ImageView logo = new ImageView(this);
+        LinearLayout.LayoutParams lLp = new LinearLayout.LayoutParams((int) (16 * density), (int) (16 * density));
+        lLp.rightMargin = (int) (6 * density);
+        logo.setLayoutParams(lLp);
+        loadClubLogoIntoView(logoUrl, logo);
+        row.addView(logo);
+
+        TextView nm = new TextView(this);
+        nm.setText(team);
+        nm.setTextColor(0xFFE8EAED);
+        nm.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f);
+        nm.setSingleLine(true);
+        nm.setEllipsize(TextUtils.TruncateAt.END);
+        nm.setLayoutParams(new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        row.addView(nm);
+
+        TextView pTv = new TextView(this);
+        pTv.setText(pct);
+        pTv.setTextColor(0xFFE8EAED);
+        pTv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f);
+        row.addView(pTv);
+
+        return row;
     }
 
     private void showFavoriteTeamCategoryPicker() {
