@@ -58,6 +58,9 @@ import android.widget.ListView;
 import android.widget.ScrollView;
 import android.widget.TextView;
 import android.widget.Toast;
+import android.webkit.WebSettings;
+import android.webkit.WebView;
+import android.webkit.WebViewClient;
 import android.widget.VideoView;
 
 import androidx.recyclerview.widget.GridLayoutManager;
@@ -205,9 +208,16 @@ public final class MainActivity extends Activity implements AppAdapter.OnAppInte
         @Override
         public void run() {
             rotateFootballMatchCard();
-        rotateDuaCard();
             long delayMs = Math.max(4, config != null ? config.footballRotateSeconds : 7) * 1000L;
             mainHandler.postDelayed(this, delayMs);
+        }
+    };
+
+    private final Runnable footballSyncRunnable = new Runnable() {
+        @Override
+        public void run() {
+            syncFootballMatchesAsync(false);
+            mainHandler.postDelayed(this, 10 * 60 * 1000L);
         }
     };
 
@@ -1462,9 +1472,12 @@ public final class MainActivity extends Activity implements AppAdapter.OnAppInte
 
         mainHandler.removeCallbacks(footballRotateRunnable);
         mainHandler.removeCallbacks(duaRotateRunnable);
+        mainHandler.removeCallbacks(footballSyncRunnable);
         mainHandler.postDelayed(footballRotateRunnable, 6000L);
         mainHandler.removeCallbacks(duaRotateRunnable);
         mainHandler.postDelayed(duaRotateRunnable, 10000L);
+        mainHandler.removeCallbacks(footballSyncRunnable);
+        mainHandler.postDelayed(footballSyncRunnable, 10 * 60 * 1000L);
 
         mainHandler.removeCallbacks(skyRefreshRunnable);
         mainHandler.postDelayed(skyRefreshRunnable, 15 * 60 * 1000L);
@@ -2167,8 +2180,7 @@ public final class MainActivity extends Activity implements AppAdapter.OnAppInte
         bgExecutor.execute(new Runnable() {
             @Override
             public void run() {
-                footballManager.refreshOnlineSchedulesSync(config.footballLeagues);
-                footballManager.fetchFootballNewsSync();
+                footballManager.refreshFromGoogleSearchSync(config.favoriteEuroTeam, config.favoriteIndoTeam);
                 mainHandler.post(new Runnable() {
                     @Override
                     public void run() {
@@ -2180,7 +2192,7 @@ public final class MainActivity extends Activity implements AppAdapter.OnAppInte
                             int totalCount = footballManager.getActiveMatchCount();
                             Toast.makeText(
                                     MainActivity.this,
-                                    "Jadwal ESPN diperbarui (Total: " + totalCount + ", Live: " + liveCount + ", MotoGP: " + motogpCount + ")",
+                                    "Jadwal Google Sports diperbarui (Total: " + totalCount + ", Live: " + liveCount + ", MotoGP: " + motogpCount + ")",
                                     Toast.LENGTH_SHORT
                             ).show();
                         }
@@ -2197,7 +2209,7 @@ public final class MainActivity extends Activity implements AppAdapter.OnAppInte
 
         int idx = footballManager.getCurrentDisplayIndex();
         int total = footballManager.getActiveMatchCount();
-        footballLeagueTitle.setText("ESPN | " + match.leagueName.toUpperCase(Locale.ROOT)
+        footballLeagueTitle.setText("GOOGLE SPORTS | " + match.leagueName.toUpperCase(Locale.ROOT)
                 + " (" + idx + "/" + total + ")");
         footballMatchTeams.setText(match.getDisplayHeadline());
 
@@ -3498,249 +3510,163 @@ public final class MainActivity extends Activity implements AppAdapter.OnAppInte
         rootDlg.setPadding((int) (12 * density), (int) (10 * density), (int) (12 * density), (int) (8 * density));
         rootDlg.setBackgroundColor(Color.TRANSPARENT);
 
+        // Baris 1: Judul & 3 Tab Utama Google Search (OVERVIEW, MATCH, TABLE)
         LinearLayout topCtrl = new LinearLayout(this);
         topCtrl.setOrientation(LinearLayout.HORIZONTAL);
         topCtrl.setGravity(Gravity.CENTER_VERTICAL);
         LinearLayout.LayoutParams tcLp = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        tcLp.bottomMargin = (int) (8 * density);
+        tcLp.bottomMargin = (int) (6 * density);
         topCtrl.setLayoutParams(tcLp);
 
         TextView titleTv = new TextView(this);
-        titleTv.setText("ESPN FOOTBALL HUB  |  WIB");
+        titleTv.setText("GOOGLE SPORTS");
         titleTv.setTextColor(0xFFFDE047);
         titleTv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f);
         titleTv.setTypeface(Typeface.DEFAULT_BOLD);
         titleTv.setLayoutParams(new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
         topCtrl.addView(titleTv);
 
-        final TextView btnFavEuro = createGlassPillButton("Tim Eropa: " + config.favoriteEuroTeam, 0xFF38BDF8, density);
-        final TextView btnFavIndo = createGlassPillButton("Tim Liga 1: " + config.favoriteIndoTeam, 0xFF34D399, density);
-        final TextView btnRefresh = createGlassPillButton("Refresh ESPN", 0xFFFBBF24, density);
-        topCtrl.addView(btnFavEuro);
-        topCtrl.addView(btnFavIndo);
+        final TextView tabOverview = createGlassPillButton("OVERVIEW", 0xFF38BDF8, density);
+        final TextView tabMatch = createGlassPillButton("MATCH", 0xFF34D399, density);
+        final TextView tabTable = createGlassPillButton("TABLE", 0xFFFBBF24, density);
+        final TextView btnPickTeams = createGlassPillButton("Tim Favorit", 0xFFA855F7, density);
+        final TextView btnRefresh = createGlassPillButton("Refresh", 0xFF94A3B8, density);
+        topCtrl.addView(tabOverview);
+        topCtrl.addView(tabMatch);
+        topCtrl.addView(tabTable);
+        topCtrl.addView(btnPickTeams);
         topCtrl.addView(btnRefresh);
         rootDlg.addView(topCtrl);
 
-        ScrollView vScroll = new ScrollView(this);
-        vScroll.setBackgroundColor(Color.TRANSPARENT);
-        LinearLayout.LayoutParams vsLp = new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, (int) (430 * density));
-        vScroll.setLayoutParams(vsLp);
+        // Baris 2: Pilihan Cepat Topik (Tim Favorit Eropa, Tim Liga 1, Liga Populer)
+        LinearLayout topicRow = new LinearLayout(this);
+        topicRow.setOrientation(LinearLayout.HORIZONTAL);
+        topicRow.setGravity(Gravity.CENTER_VERTICAL);
+        LinearLayout.LayoutParams trLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        trLp.bottomMargin = (int) (8 * density);
+        topicRow.setLayoutParams(trLp);
 
-        LinearLayout colsRow = new LinearLayout(this);
-        colsRow.setOrientation(LinearLayout.HORIZONTAL);
-        colsRow.setBaselineAligned(false);
-        vScroll.addView(colsRow);
-        rootDlg.addView(vScroll);
+        final TextView pillEuro = createGlassPillButton(config.favoriteEuroTeam, 0xFF38BDF8, density);
+        final TextView pillIndo = createGlassPillButton(config.favoriteIndoTeam, 0xFF34D399, density);
+        final TextView pillEpl = createGlassPillButton("Premier League", 0xFF60A5FA, density);
+        final TextView pillLiga1 = createGlassPillButton("BRI Liga 1", 0xFF10B981, density);
+        final TextView pillUcl = createGlassPillButton("Liga Champions", 0xFFF59E0B, density);
+        final TextView pillFifa = createGlassPillButton("Peringkat FIFA", 0xFFEC4899, density);
+        topicRow.addView(pillEuro);
+        topicRow.addView(pillIndo);
+        topicRow.addView(pillEpl);
+        topicRow.addView(pillLiga1);
+        topicRow.addView(pillUcl);
+        topicRow.addView(pillFifa);
+        rootDlg.addView(topicRow);
 
-        final LinearLayout col1 = createGlassDashboardColumn(density, true);
-        final LinearLayout col2 = createGlassDashboardColumn(density, true);
-        final LinearLayout col3 = createGlassDashboardColumn(density, true);
-        final LinearLayout col4 = createGlassDashboardColumn(density, true);
-        final LinearLayout col5 = createGlassDashboardColumn(density, false);
-        colsRow.addView(col1);
-        colsRow.addView(col2);
-        colsRow.addView(col3);
-        colsRow.addView(col4);
-        colsRow.addView(col5);
+        final TextView statusTv = new TextView(this);
+        statusTv.setText("Memuat Google Search Sports...");
+        statusTv.setTextColor(0xFFBAE6FD);
+        statusTv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 10f);
+        statusTv.setPadding((int) (4 * density), 0, 0, (int) (4 * density));
+        rootDlg.addView(statusTv);
 
-        final Runnable loadDashboardData = new Runnable() {
+        // WebView Google Search Langsung (Selalu Update Real-Time)
+        final WebView webView = new WebView(this);
+        LinearLayout.LayoutParams wvLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, (int) (415 * density));
+        webView.setLayoutParams(wvLp);
+        webView.setBackgroundColor(0xFF0F172A);
+        webView.setFocusable(true);
+        webView.setFocusableInTouchMode(true);
+
+        WebSettings ws = webView.getSettings();
+        ws.setJavaScriptEnabled(true);
+        ws.setDomStorageEnabled(true);
+        ws.setLoadWithOverviewMode(true);
+        ws.setUseWideViewPort(true);
+        ws.setBuiltInZoomControls(false);
+        ws.setUserAgentString("Mozilla/5.0 (Linux; Android 12; Pixel 6) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Mobile Safari/537.36");
+
+        final String[] activeTab = new String[]{startOnTableTab ? "TABLE" : "OVERVIEW"};
+        final String[] activeSubject = new String[]{config.favoriteEuroTeam};
+
+        webView.setWebViewClient(new WebViewClient() {
+            @Override
+            public void onPageStarted(WebView view, String url, Bitmap favicon) {
+                statusTv.setText("Memuat Google Search (" + activeTab[0] + "): " + activeSubject[0] + "...");
+            }
+
+            @Override
+            public void onPageFinished(WebView view, String url) {
+                statusTv.setText("Google Search Live (" + activeTab[0] + ") | Topik: " + activeSubject[0]);
+            }
+        });
+        rootDlg.addView(webView);
+
+        final Runnable loadGoogleSports = new Runnable() {
             @Override
             public void run() {
-                col1.removeAllViews();
-                col2.removeAllViews();
-                col3.removeAllViews();
-                col4.removeAllViews();
-                col5.removeAllViews();
-                addDashColHeader(col1, config.favoriteEuroTeam.toUpperCase(Locale.US), "ESPN", 0xFFFFFFFF, density);
-                addDashSubNote(col1, "Memuat jadwal & hasil...", 0xFF94A3B8, density);
-                addDashColHeader(col2, "KLASEMEN", getLeagueLabelBySlug(config.favoriteEuroLeagueSlug), 0xFF34D399, density);
-                addDashSubNote(col2, "Memuat klasemen...", 0xFF94A3B8, density);
-                addDashColHeader(col3, "LIGA CHAMPIONS", "Jadwal terdekat - WIB", 0xFF34D399, density);
-                addDashSubNote(col3, "Memuat Liga Champions...", 0xFF94A3B8, density);
-                addDashColHeader(col4, config.favoriteIndoTeam.toUpperCase(Locale.US), "Liga 1 BRI", 0xFF34D399, density);
-                addDashSubNote(col4, "Memuat Liga 1...", 0xFF94A3B8, density);
-                addDashColHeader(col5, "PERINGKAT FIFA", "Dunia", 0xFF34D399, density);
-                addDashSubNote(col5, "Memuat ranking FIFA...", 0xFF94A3B8, density);
+                String url = FootballScheduleManager.buildGoogleSearchSportsUrl(activeSubject[0], activeTab[0]);
+                webView.loadUrl(url);
 
-                bgExecutor.execute(new Runnable() {
-                    @Override
-                    public void run() {
-                        final List<FootballScheduleManager.FootballMatch> euroLeagueMatches =
-                                footballManager.fetchLeagueWindowMatchesSync(
-                                        getLeagueLabelBySlug(config.favoriteEuroLeagueSlug),
-                                        config.favoriteEuroLeagueSlug,
-                                        FootballScheduleManager.FILTER_TOP5, 25, 25);
-                        final List<FootballScheduleManager.FootballMatch> uclMatchesAll =
-                                footballManager.fetchLeagueWindowMatchesSync(
-                                        "Champions League", "uefa.champions",
-                                        FootballScheduleManager.FILTER_UCL, 14, 21);
-                        final List<FootballScheduleManager.FootballMatch> indoMatchesAll =
-                                footballManager.fetchLeagueWindowMatchesSync(
-                                        "Liga 1 BRI", "idn.1",
-                                        FootballScheduleManager.FILTER_INDONESIA, 25, 25);
-
-                        final List<FootballScheduleManager.StandingRow> euroStandings =
-                                footballManager.fetchLeagueStandingsSync(config.favoriteEuroLeagueSlug);
-                        final List<FootballScheduleManager.StandingRow> indoStandings =
-                                footballManager.fetchLeagueStandingsSync("idn.1");
-                        final List<FootballScheduleManager.FifaRankRow> fifaWorld =
-                                footballManager.fetchFifaRankingsSync(false);
-                        final List<FootballScheduleManager.FifaRankRow> fifaAsean =
-                                footballManager.fetchFifaRankingsSync(true);
-
-                        mainHandler.post(new Runnable() {
-                            @Override
-                            public void run() {
-                                // KOLOM 1: TIM FAVORIT EROPA
-                                col1.removeAllViews();
-                                addDashColHeader(col1, config.favoriteEuroTeam.toUpperCase(Locale.US), "ESPN", 0xFF94A3B8, density);
-                                List<FootballScheduleManager.FootballMatch> combinedEuro = new ArrayList<>();
-                                combinedEuro.addAll(euroLeagueMatches);
-                                combinedEuro.addAll(uclMatchesAll);
-                                List<FootballScheduleManager.FootballMatch> favEuroMatches =
-                                        footballManager.filterMatchesByTeam(combinedEuro, config.favoriteEuroTeam);
-
-                                List<FootballScheduleManager.FootballMatch> upcomingEuro = new ArrayList<>();
-                                List<FootballScheduleManager.FootballMatch> resultsEuro = new ArrayList<>();
-                                for (FootballScheduleManager.FootballMatch m : favEuroMatches) {
-                                    if ("RESULT".equals(m.matchCategory)) resultsEuro.add(m);
-                                    else upcomingEuro.add(m);
-                                }
-                                if (upcomingEuro.isEmpty()) {
-                                    for (FootballScheduleManager.FootballMatch m : euroLeagueMatches) {
-                                        if (!"RESULT".equals(m.matchCategory)) {
-                                            upcomingEuro.add(m);
-                                        }
-                                    }
-                                }
-                                if (upcomingEuro.isEmpty()) {
-                                    addDashSubNote(col1, "Belum ada jadwal terdekat.", 0xFF94A3B8, density);
-                                } else {
-                                    for (int i = 0; i < Math.min(4, upcomingEuro.size()); i++) {
-                                        FootballScheduleManager.FootballMatch m = upcomingEuro.get(i);
-                                        addDashMatchBlock(col1, m.leagueName, m.getDisplayHeadline(), m.kickoffWibFormatted, density);
-                                    }
-                                }
-                                addDashSectionTag(col1, "HASIL", density);
-                                if (resultsEuro.isEmpty()) {
-                                    for (FootballScheduleManager.FootballMatch m : euroLeagueMatches) {
-                                        if ("RESULT".equals(m.matchCategory)) {
-                                            resultsEuro.add(m);
-                                        }
-                                    }
-                                }
-                                if (resultsEuro.isEmpty()) {
-                                    addDashSubNote(col1, "Belum ada hasil terbaru.", 0xFF94A3B8, density);
-                                } else {
-                                    for (int i = Math.max(0, resultsEuro.size() - 4); i < resultsEuro.size(); i++) {
-                                        FootballScheduleManager.FootballMatch m = resultsEuro.get(i);
-                                        addDashResultRow(col1, m.leagueName, m.getDisplayHeadline(), m.kickoffWibFormatted, density);
-                                    }
-                                }
-
-                                // KOLOM 2: KLASEMEN LIGA TIM FAVORIT
-                                col2.removeAllViews();
-                                addDashColHeader(col2, "KLASEMEN", getLeagueLabelBySlug(config.favoriteEuroLeagueSlug), 0xFF34D399, density);
-                                addDashTableHeader(col2, "#", "Tim", "Pts", density);
-                                if (euroStandings.isEmpty()) {
-                                    addDashSubNote(col2, "Klasemen tidak tersedia.", 0xFF94A3B8, density);
-                                } else {
-                                    String favKw = config.favoriteEuroTeam.toLowerCase(Locale.US);
-                                    int shown = 0;
-                                    boolean favShown = false;
-                                    for (FootballScheduleManager.StandingRow r : euroStandings) {
-                                        boolean isFav = FootballScheduleManager.matchesTeamSmart(r.teamName, config.favoriteEuroTeam);
-                                        if (shown < 12 || isFav || r.rank >= euroStandings.size() - 1) {
-                                            addDashTableRow(col2, String.valueOf(r.rank), r.teamName, r.points, isFav, density);
-                                            shown++;
-                                            if (isFav) favShown = true;
-                                        } else if (shown == 12 && !favShown) {
-                                            addDashSubNote(col2, "...", 0xFF64748B, density);
-                                            shown++;
-                                        }
-                                    }
-                                }
-
-                                // KOLOM 3: LIGA CHAMPIONS
-                                col3.removeAllViews();
-                                addDashColHeader(col3, "LIGA CHAMPIONS", "Jadwal terdekat - WIB", 0xFF34D399, density);
-                                if (uclMatchesAll.isEmpty()) {
-                                    addDashSubNote(col3, "Belum ada jadwal UCL.", 0xFF94A3B8, density);
-                                } else {
-                                    for (int i = 0; i < Math.min(9, uclMatchesAll.size()); i++) {
-                                        FootballScheduleManager.FootballMatch m = uclMatchesAll.get(i);
-                                        addDashMatchBlock(col3, "", m.getDisplayHeadline(), m.kickoffWibFormatted, density);
-                                    }
-                                }
-
-                                // KOLOM 4: TIM FAVORIT LIGA 1 INDONESIA
-                                col4.removeAllViews();
-                                addDashColHeader(col4, config.favoriteIndoTeam.toUpperCase(Locale.US), "Liga 1 BRI", 0xFF34D399, density);
-                                String indoKw = config.favoriteIndoTeam.toLowerCase(Locale.US);
-                                if (!indoStandings.isEmpty()) {
-                                    for (int i = 0; i < Math.min(6, indoStandings.size()); i++) {
-                                        FootballScheduleManager.StandingRow r = indoStandings.get(i);
-                                        boolean isFav = FootballScheduleManager.matchesTeamSmart(r.teamName, config.favoriteIndoTeam);
-                                        addDashTableRow(col4, String.valueOf(r.rank), r.teamName, r.points, isFav, density);
-                                    }
-                                }
-                                List<FootballScheduleManager.FootballMatch> favIndoMatches =
-                                        footballManager.filterMatchesByTeam(indoMatchesAll, config.favoriteIndoTeam);
-                                List<FootballScheduleManager.FootballMatch> upIndo = new ArrayList<>();
-                                List<FootballScheduleManager.FootballMatch> resIndo = new ArrayList<>();
-                                for (FootballScheduleManager.FootballMatch m : favIndoMatches) {
-                                    if ("RESULT".equals(m.matchCategory)) resIndo.add(m);
-                                    else upIndo.add(m);
-                                }
-                                if (upIndo.isEmpty()) {
-                                    for (FootballScheduleManager.FootballMatch m : indoMatchesAll) {
-                                        if (!"RESULT".equals(m.matchCategory)) upIndo.add(m);
-                                    }
-                                }
-                                if (resIndo.isEmpty()) {
-                                    for (FootballScheduleManager.FootballMatch m : indoMatchesAll) {
-                                        if ("RESULT".equals(m.matchCategory)) resIndo.add(m);
-                                    }
-                                }
-                                addDashSectionTag(col4, "JADWAL", density);
-                                if (upIndo.isEmpty()) {
-                                    addDashSubNote(col4, "Belum ada jadwal terdekat.", 0xFF94A3B8, density);
-                                } else {
-                                    for (int i = 0; i < Math.min(3, upIndo.size()); i++) {
-                                        FootballScheduleManager.FootballMatch m = upIndo.get(i);
-                                        addDashMatchBlock(col4, "", m.getDisplayHeadline(), m.kickoffWibFormatted, density);
-                                    }
-                                }
-                                addDashSectionTag(col4, "HASIL", density);
-                                if (resIndo.isEmpty()) {
-                                    addDashSubNote(col4, "Belum ada hasil terbaru.", 0xFF94A3B8, density);
-                                } else {
-                                    for (int i = Math.max(0, resIndo.size() - 3); i < resIndo.size(); i++) {
-                                        FootballScheduleManager.FootballMatch m = resIndo.get(i);
-                                        addDashResultRow(col4, "", m.getDisplayHeadline(), m.kickoffWibFormatted, density);
-                                    }
-                                }
-
-                                // KOLOM 5: PERINGKAT FIFA
-                                col5.removeAllViews();
-                                addDashColHeader(col5, "PERINGKAT FIFA", "Dunia", 0xFF34D399, density);
-                                addDashTableHeader(col5, "#", "Tim", "Poin", density);
-                                for (FootballScheduleManager.FifaRankRow r : fifaWorld) {
-                                    addDashTableRow(col5, String.valueOf(r.rank), r.country, r.points, false, density);
-                                }
-                                addDashSectionTag(col5, "INDONESIA & ASEAN", density);
-                                for (FootballScheduleManager.FifaRankRow r : fifaAsean) {
-                                    boolean isId = r.country.toLowerCase(Locale.US).contains("indonesia");
-                                    addDashTableRow(col5, String.valueOf(r.rank), r.country, r.points, isId, density);
-                                }
-                            }
-                        });
-                    }
-                });
+                // Highlight tab aktif
+                TextView[] tabs = new TextView[]{tabOverview, tabMatch, tabTable};
+                String[] names = new String[]{"OVERVIEW", "MATCH", "TABLE"};
+                for (int i = 0; i < tabs.length; i++) {
+                    boolean active = names[i].equals(activeTab[0]);
+                    GradientDrawable gd = new GradientDrawable();
+                    gd.setCornerRadius(999f);
+                    gd.setColor(active ? 0xCC0284C7 : 0x441E293B);
+                    gd.setStroke((int) ((active ? 2.2f : 1.0f) * density), active ? 0xFFFDE047 : 0x55FFFFFF);
+                    tabs[i].setBackground(gd);
+                }
             }
         };
+
+        tabOverview.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                activeTab[0] = "OVERVIEW";
+                loadGoogleSports.run();
+            }
+        });
+        tabMatch.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                activeTab[0] = "MATCH";
+                loadGoogleSports.run();
+            }
+        });
+        tabTable.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                activeTab[0] = "TABLE";
+                loadGoogleSports.run();
+            }
+        });
+
+        View.OnClickListener topicClick = new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                if (v instanceof TextView) {
+                    activeSubject[0] = ((TextView) v).getText().toString();
+                    loadGoogleSports.run();
+                }
+            }
+        };
+        pillEuro.setOnClickListener(topicClick);
+        pillIndo.setOnClickListener(topicClick);
+        pillEpl.setOnClickListener(topicClick);
+        pillLiga1.setOnClickListener(topicClick);
+        pillUcl.setOnClickListener(topicClick);
+        pillFifa.setOnClickListener(topicClick);
+
+        btnRefresh.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                loadGoogleSports.run();
+                syncFootballMatchesAsync(true);
+            }
+        });
 
         final AlertDialog dlg = showTranslucentDialog(
                 new AlertDialog.Builder(this)
@@ -3754,30 +3680,46 @@ public final class MainActivity extends Activity implements AppAdapter.OnAppInte
             }
         } catch (Exception ignored) {
         }
-
-        btnFavEuro.setOnClickListener(new View.OnClickListener() {
+        dlg.setOnDismissListener(new DialogInterface.OnDismissListener() {
             @Override
-            public void onClick(View v) {
-                dlg.dismiss();
-                showFavoriteEuroTeamPicker();
-            }
-        });
-        btnFavIndo.setOnClickListener(new View.OnClickListener() {
-            @Override
-            public void onClick(View v) {
-                dlg.dismiss();
-                showFavoriteIndoTeamPicker();
-            }
-        });
-        btnRefresh.setOnClickListener(new View.OnClickListener() {
-            @Override
-            public void onClick(View v) {
-                loadDashboardData.run();
-                Toast.makeText(MainActivity.this, "Memperbarui 5 kolom data ESPN...", Toast.LENGTH_SHORT).show();
+            public void onDismiss(DialogInterface dialog) {
+                try {
+                    webView.stopLoading();
+                    webView.destroy();
+                } catch (Exception ignored) {
+                }
             }
         });
 
-        loadDashboardData.run();
+        btnPickTeams.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                dlg.dismiss();
+                showFavoriteTeamCategoryPicker();
+            }
+        });
+
+        loadGoogleSports.run();
+    }
+
+    private void showFavoriteTeamCategoryPicker() {
+        String[] opts = new String[]{
+                "1. Pilih Tim Favorit Eropa (" + config.favoriteEuroTeam + ")",
+                "2. Pilih Tim Favorit Liga 1 Indonesia (" + config.favoriteIndoTeam + ")"
+        };
+        AlertDialog.Builder b = new AlertDialog.Builder(this)
+                .setTitle("Atur Tim Favorit")
+                .setItems(opts, new DialogInterface.OnClickListener() {
+                    @Override
+                    public void onClick(DialogInterface dialog, int which) {
+                        if (which == 0) {
+                            showFavoriteEuroTeamPicker();
+                        } else {
+                            showFavoriteIndoTeamPicker();
+                        }
+                    }
+                });
+        showTranslucentDialog(b);
     }
 
     private TextView createGlassPillButton(String text, int accentColor, float density) {
