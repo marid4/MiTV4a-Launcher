@@ -114,7 +114,11 @@ public final class Config {
     // Modifikasi 7: Cek Update & Update Otomatis dari GitHub Releases
     public boolean autoCheckGithubUpdate = true;
     public boolean autoDownloadInstallUpdate = true;
+<<<<<<< HEAD
     public String githubRepoSlug = "marid4/CrbLauncher";
+=======
+    public String githubRepoSlug = "marid4/MiTV4a-Launcher";
+>>>>>>> branch 'main' of https://github.com/marid4/MiTV4a-Launcher.git
 
     // Modifikasi 8: Addon AdGuard Home & DNS
     public String adguardHomeUrl = "http://192.168.1.2:3000";

@@ -278,4 +278,8 @@ public final class Sky {
         int b = Math.min(255, (int) (Color.blue(color) * factor));
         return Color.rgb(r, g, b);
     }
+<<<<<<< HEAD
 }
+=======
+}
+>>>>>>> branch 'main' of https://github.com/marid4/MiTV4a-Launcher.git

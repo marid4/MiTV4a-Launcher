@@ -247,4 +247,8 @@ public final class AdGuardDnsManager {
             conn.setRequestProperty("Authorization", "Basic " + encoded);
         }
     }
+<<<<<<< HEAD
 }
+=======
+}
+>>>>>>> branch 'main' of https://github.com/marid4/MiTV4a-Launcher.git

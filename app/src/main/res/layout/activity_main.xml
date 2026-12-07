@@ -443,6 +443,7 @@
                 android:fontFamily="sans-serif-medium" />
 
             <TextView
+<<<<<<< HEAD
                 android:id="@+id/remote_pill"
                 android:layout_width="wrap_content"
                 android:layout_height="wrap_content"
@@ -461,6 +462,8 @@
                 android:fontFamily="sans-serif-medium" />
 
             <TextView
+=======
+>>>>>>> branch 'main' of https://github.com/marid4/MiTV4a-Launcher.git
                 android:id="@+id/settings_pill"
                 android:layout_width="wrap_content"
                 android:layout_height="wrap_content"
