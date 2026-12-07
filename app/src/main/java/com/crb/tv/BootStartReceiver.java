@@ -5,8 +5,8 @@ import android.content.Context;
 import android.content.Intent;
 
 /**
- * BroadcastReceiver untuk menjalankan Crb Launcher (com.crb.tv) secara otomatis
- * saat TV dinyalakan (Power On / Cold Boot / QuickBoot / Wake Up).
+ * BroadcastReceiver untuk menjalankan Crb Launcher (com.crb.tv) dan pemantau Adzan
+ * secara otomatis saat TV dinyalakan (Power On / Cold Boot / QuickBoot).
  */
 public final class BootStartReceiver extends BroadcastReceiver {
 
@@ -15,6 +15,8 @@ public final class BootStartReceiver extends BroadcastReceiver {
         if (context == null || intent == null) return;
         String action = intent.getAction();
         if (action == null) return;
+
+        AdzanBackgroundService.ensureStarted(context);
 
         Config cfg = Config.load(context);
         if (!cfg.autoStartOnPowerOn) {

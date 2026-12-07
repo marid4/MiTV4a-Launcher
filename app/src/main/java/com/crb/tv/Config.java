@@ -61,7 +61,7 @@ public final class Config {
     public String liveTvAction = "";
 
     // Pengaturan Wallpaper / Background (.jpg, .png, .gif, .mp4) & Rolling Background
-    public int wallpaperPreset = Sky.WALLPAPER_CIREBON_EMERALD;
+    public int wallpaperPreset = Sky.WALLPAPER_KITTENS_DENIM;
     public int wallpaperDimPercent = 0;
     public String customWallpaperPath = "";
     public boolean rollingBackgroundEnabled = false;
@@ -75,6 +75,10 @@ public final class Config {
     public double prayerLatitude = WeatherManager.KARYA_MULYA_LAT;
     public double prayerLongitude = WeatherManager.KARYA_MULYA_LNG;
     public int prayerTimezoneOffset = PrayerTimesCalculator.DEFAULT_TIMEZONE_WIB;
+    public String favoriteEuroTeam = "Man United";
+    public String favoriteEuroLeagueSlug = "eng.1";
+    public String favoriteIndoTeam = "Persib";
+    public boolean runningTextIncludeFootballNews = true;
     public int prayerIhtiyatMinutes = PrayerTimesCalculator.DEFAULT_IHTIYAT_MINUTES;
     public boolean prayerOnlineSync = true;
     public boolean enableAdzanSound = true;
@@ -86,6 +90,7 @@ public final class Config {
 
     // Modifikasi 3: Jadwal Match Football Real dari LiveScore.mobi
     public boolean showFootballSchedule = true;
+    public boolean showDailyDuaCard = true;
     public boolean footballOnlineSync = true;
     public int footballRotateSeconds = 7;
     public String footballFilterSlug = "ALL";
@@ -105,6 +110,18 @@ public final class Config {
     public int screensaverTimeoutSec = 300; // Default 5 menit (300 detik)
     public int screensaverStyle = 0; // 0=Jam+Sholat+Cuaca di atas Background, 1=Background Penuh+Jam Kecil, 2=Layar Hitam OLED
     public boolean autoStartOnPowerOn = true;
+
+    // Modifikasi 7: Cek Update & Update Otomatis dari GitHub Releases
+    public boolean autoCheckGithubUpdate = true;
+    public boolean autoDownloadInstallUpdate = true;
+    public String githubRepoSlug = "marid4/CrbLauncher";
+
+    // Modifikasi 8: Addon AdGuard Home & DNS
+    public String adguardHomeUrl = "http://192.168.1.2:3000";
+    public String adguardUsername = "admin";
+    public String adguardPassword = "";
+    public int dnsPresetIndex = 0;
+    public String customDnsHost = "dns.adguard-dns.com";
 
     public static Config load(Context context) {
         Config cfg = new Config();
@@ -163,6 +180,7 @@ public final class Config {
         cfg.columns = clamp(prefs.getInt("pref_columns_left", 1), 1, 4);
         cfg.showPrayerTimes = prefs.getBoolean("pref_show_prayer", cfg.showPrayerTimes);
         cfg.showFootballSchedule = prefs.getBoolean("pref_show_football", cfg.showFootballSchedule);
+        cfg.showDailyDuaCard = prefs.getBoolean("pref_show_daily_dua", true);
         cfg.showWeatherKaryaMulya = prefs.getBoolean("pref_show_weather", true);
         cfg.enableAdzanSound = prefs.getBoolean("pref_enable_adzan_sound", true);
         cfg.customAdzanPath = prefs.getString("pref_custom_adzan_path", "");
@@ -188,6 +206,14 @@ public final class Config {
         cfg.screensaverTimeoutSec = clamp(prefs.getInt("pref_screensaver_timeout_sec", 300), 15, 7200);
         cfg.screensaverStyle = clamp(prefs.getInt("pref_screensaver_style", 0), 0, 2);
         cfg.autoStartOnPowerOn = prefs.getBoolean("pref_auto_start_power_on", true);
+        cfg.autoCheckGithubUpdate = prefs.getBoolean("pref_auto_check_update", true);
+        cfg.autoDownloadInstallUpdate = prefs.getBoolean("pref_auto_install_update", true);
+        cfg.githubRepoSlug = prefs.getString("pref_github_repo", "marid4/CrbLauncher");
+        cfg.adguardHomeUrl = prefs.getString("pref_adguard_url", "http://192.168.1.2:3000");
+        cfg.adguardUsername = prefs.getString("pref_adguard_user", "admin");
+        cfg.adguardPassword = prefs.getString("pref_adguard_pass", "");
+        cfg.dnsPresetIndex = clamp(prefs.getInt("pref_dns_preset_idx", 0), 0, 5);
+        cfg.customDnsHost = prefs.getString("pref_custom_dns_host", "dns.adguard-dns.com");
 
         cfg.favoriteAppsInitialized = prefs.getBoolean("pref_favorites_initialized", false);
         String favCsv = prefs.getString("pref_favorite_apps_csv", "");
@@ -205,6 +231,11 @@ public final class Config {
         try {
             cfg.prayerLatitude = Double.parseDouble(prefs.getString("pref_prayer_lat", String.valueOf(cfg.prayerLatitude)));
             cfg.prayerLongitude = Double.parseDouble(prefs.getString("pref_prayer_lng", String.valueOf(cfg.prayerLongitude)));
+            cfg.prayerTimezoneOffset = prefs.getInt("pref_prayer_tz_offset", cfg.prayerTimezoneOffset);
+            cfg.favoriteEuroTeam = prefs.getString("pref_fav_euro_team", "Man United");
+            cfg.favoriteEuroLeagueSlug = prefs.getString("pref_fav_euro_league", "eng.1");
+            cfg.favoriteIndoTeam = prefs.getString("pref_fav_indo_team", "Persib");
+            cfg.runningTextIncludeFootballNews = prefs.getBoolean("pref_rt_football_news", true);
         } catch (Exception ignored) {
         }
 
@@ -290,6 +321,7 @@ public final class Config {
             if (obj.has("show_prayer_times")) cfg.showPrayerTimes = obj.optBoolean("show_prayer_times", cfg.showPrayerTimes);
             if (obj.has("prayer_city_name")) cfg.prayerCityName = obj.optString("prayer_city_name", cfg.prayerCityName);
             if (obj.has("show_football_schedule")) cfg.showFootballSchedule = obj.optBoolean("show_football_schedule", cfg.showFootballSchedule);
+            if (obj.has("show_daily_dua_card")) cfg.showDailyDuaCard = obj.optBoolean("show_daily_dua_card", cfg.showDailyDuaCard);
 
             JSONArray dockArr = obj.optJSONArray("dock_apps");
             if (dockArr != null) {

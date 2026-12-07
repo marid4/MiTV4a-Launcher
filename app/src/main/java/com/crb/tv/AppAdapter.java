@@ -346,23 +346,27 @@ public final class AppAdapter extends RecyclerView.Adapter<AppAdapter.Holder> {
         holder.labelView.setAlpha(isSelected ? 1.0f : (config.alwaysShowNames ? 0.82f : 0.0f));
         holder.labelView.setTextColor(isSelected ? 0xFFFDE047 : 0xDDFFFFFF);
 
-        float targetScale = isSelected ? 1.06f : 1.0f;
-        holder.itemView.setScaleX(targetScale);
-        holder.itemView.setScaleY(targetScale);
+        float targetScale = isSelected ? 1.11f : 1.0f;
+        holder.itemView.animate().cancel();
+        holder.itemView.animate()
+                .scaleX(targetScale)
+                .scaleY(targetScale)
+                .setDuration(160L)
+                .start();
         holder.itemView.setSelected(isSelected);
 
         float density = context.getResources().getDisplayMetrics().density;
         GradientDrawable cardBg = new GradientDrawable();
         cardBg.setCornerRadius(13f * density);
 
-        int r = (int) (Color.red(entry.vividColor) * 0.28f + 18);
-        int g = (int) (Color.green(entry.vividColor) * 0.28f + 22);
-        int b = (int) (Color.blue(entry.vividColor) * 0.28f + 32);
-        cardBg.setColor(Color.argb(isSelected ? 145 : 78, r, g, b));
+        int r = (int) (Color.red(entry.vividColor) * 0.30f + 18);
+        int g = (int) (Color.green(entry.vividColor) * 0.30f + 22);
+        int b = (int) (Color.blue(entry.vividColor) * 0.30f + 32);
+        cardBg.setColor(Color.argb(isSelected ? 185 : 72, r, g, b));
         if (isSelected) {
-            cardBg.setStroke((int) (2.2f * density), 0xFFFFFFFF);
+            cardBg.setStroke((int) (2.8f * density), 0xFFFDE047);
         } else {
-            cardBg.setStroke((int) (1f * density), (entry.vividColor & 0x00FFFFFF) | 0x55000000);
+            cardBg.setStroke((int) (1f * density), (entry.vividColor & 0x00FFFFFF) | 0x44000000);
         }
         holder.cardContainer.setBackground(cardBg);
 

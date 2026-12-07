@@ -1,6 +1,10 @@
 package com.crb.tv;
 
+import android.animation.ArgbEvaluator;
+import android.animation.ValueAnimator;
 import android.app.Activity;
+import android.content.SharedPreferences;
+import android.view.animation.OvershootInterpolator;
 import android.app.ActivityManager;
 import android.app.AlertDialog;
 import android.content.BroadcastReceiver;
@@ -15,6 +19,7 @@ import android.graphics.Bitmap;
 import android.graphics.BitmapFactory;
 import android.graphics.Canvas;
 import android.graphics.Color;
+import android.text.TextUtils;
 import android.graphics.Paint;
 import android.graphics.RadialGradient;
 import android.graphics.Shader;
@@ -33,7 +38,10 @@ import android.os.Looper;
 import android.os.StatFs;
 import android.provider.OpenableColumns;
 import android.provider.Settings;
+import android.util.LruCache;
 import android.util.TypedValue;
+import java.net.HttpURLConnection;
+import java.net.URL;
 import android.view.Gravity;
 import android.view.KeyEvent;
 import android.view.MotionEvent;
@@ -50,6 +58,9 @@ import android.widget.ListView;
 import android.widget.ScrollView;
 import android.widget.TextView;
 import android.widget.Toast;
+import android.webkit.WebSettings;
+import android.webkit.WebView;
+import android.webkit.WebViewClient;
 import android.widget.VideoView;
 
 import androidx.recyclerview.widget.GridLayoutManager;
@@ -93,7 +104,9 @@ public final class MainActivity extends Activity implements AppAdapter.OnAppInte
     private GridLayoutManager gridLayoutManager;
     private FootballScheduleManager footballManager;
     private WeatherManager weatherManager;
+    private AppUpdateManager updateManager;
     private AdzanAudioPlayer adzanPlayer;
+    private DailyDuaManager duaManager;
     private PrayerTimesCalculator.DailyPrayerSchedule todayPrayerTimes;
     private WallpaperTransferServer transferServer;
 
@@ -117,13 +130,24 @@ public final class MainActivity extends Activity implements AppAdapter.OnAppInte
     private TextView wallpaperPill;
     private TextView inputsPill;
     private TextView networkPill;
+    private TextView remotePill;
     private TextView settingsPill;
 
     private LinearLayout footballCard;
+    private LinearLayout duaCard;
+    private TextView duaCardTitle;
+    private TextView duaCardArabic;
+    private TextView duaCardLatin;
+    private TextView duaCardMeaning;
+    private DailyDuaManager.DuaItem currentCardDua;
     private TextView footballLeagueTitle;
     private TextView footballStatusBadge;
+    private ImageView footballHomeLogo;
+    private ImageView footballAwayLogo;
     private TextView footballMatchTeams;
     private TextView footballMatchTime;
+    private final LruCache<String, Bitmap> clubLogoCache = new LruCache<>(64);
+    private int selectedStandingsLeagueIdx = 0;
 
     private LinearLayout prayerCard;
     private TextView prayerHeaderCity;
@@ -170,6 +194,8 @@ public final class MainActivity extends Activity implements AppAdapter.OnAppInte
     private int widgetCursor = 0;
     private int topBarCursor = 0;
     private final List<TextView> activeTopBarPills = new ArrayList<>();
+    private ValueAnimator cursorPulseAnimator;
+    private int currentPulseBorderColor = 0xFFFDE047;
 
     private final Runnable clockTickRunnable = new Runnable() {
         @Override
@@ -185,6 +211,22 @@ public final class MainActivity extends Activity implements AppAdapter.OnAppInte
             rotateFootballMatchCard();
             long delayMs = Math.max(4, config != null ? config.footballRotateSeconds : 7) * 1000L;
             mainHandler.postDelayed(this, delayMs);
+        }
+    };
+
+    private final Runnable footballSyncRunnable = new Runnable() {
+        @Override
+        public void run() {
+            syncFootballMatchesAsync(false);
+            mainHandler.postDelayed(this, 10 * 60 * 1000L);
+        }
+    };
+
+    private final Runnable duaRotateRunnable = new Runnable() {
+        @Override
+        public void run() {
+            rotateDuaCard();
+            mainHandler.postDelayed(this, 10000L);
         }
     };
 
@@ -243,7 +285,9 @@ public final class MainActivity extends Activity implements AppAdapter.OnAppInte
         footballManager = new FootballScheduleManager();
         footballManager.setFilterSlug(config.footballFilterSlug);
         weatherManager = new WeatherManager();
+        updateManager = new AppUpdateManager();
         adzanPlayer = new AdzanAudioPlayer();
+        duaManager = new DailyDuaManager();
 
         bindViews();
         setupSidebarLayoutAndStyle();
@@ -263,6 +307,17 @@ public final class MainActivity extends Activity implements AppAdapter.OnAppInte
 
         // Pre-download rekaman suara Muadzin asli di background agar siap berbunyi jernih
         adzanPlayer.prefetchMuadzinAudioAsync(this, config.adzanMuadzinIndex, null);
+        AdzanBackgroundService.ensureStarted(this);
+        startRemoteCursorPulseAnimation();
+
+        if (config.autoCheckGithubUpdate) {
+            mainHandler.postDelayed(new Runnable() {
+                @Override
+                public void run() {
+                    checkGithubUpdate(true);
+                }
+            }, 4500L);
+        }
 
         if (config.footballOnlineSync) {
             syncFootballMatchesAsync(false);
@@ -317,11 +372,19 @@ public final class MainActivity extends Activity implements AppAdapter.OnAppInte
         wallpaperPill = findViewById(R.id.wallpaper_pill);
         inputsPill = findViewById(R.id.inputs_pill);
         networkPill = findViewById(R.id.network_pill);
+        remotePill = findViewById(R.id.remote_pill);
         settingsPill = findViewById(R.id.settings_pill);
 
         footballCard = findViewById(R.id.football_card);
+        duaCard = findViewById(R.id.dua_card);
+        duaCardTitle = findViewById(R.id.dua_card_title);
+        duaCardArabic = findViewById(R.id.dua_card_arabic);
+        duaCardLatin = findViewById(R.id.dua_card_latin);
+        duaCardMeaning = findViewById(R.id.dua_card_meaning);
         footballLeagueTitle = findViewById(R.id.football_league_title);
         footballStatusBadge = findViewById(R.id.football_status_badge);
+        footballHomeLogo = findOptionalViewByName("football_home_logo");
+        footballAwayLogo = findOptionalViewByName("football_away_logo");
         footballMatchTeams = findViewById(R.id.football_match_teams);
         footballMatchTime = findViewById(R.id.football_match_time);
 
@@ -483,39 +546,65 @@ public final class MainActivity extends Activity implements AppAdapter.OnAppInte
         if (topBar == null || topLeftClockBox == null || footballCard == null || prayerCard == null) return;
         float density = getResources().getDisplayMetrics().density;
         int screenWidthDp = getResources().getConfiguration().screenWidthDp;
+        View spacer = findOptionalViewByName("top_bar_spacer");
 
         if (screenWidthDp > 0 && screenWidthDp < 560) {
             topBar.setOrientation(LinearLayout.VERTICAL);
+            if (spacer != null) spacer.setVisibility(View.GONE);
 
             LinearLayout.LayoutParams lpClock = new LinearLayout.LayoutParams(
                     ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
             topLeftClockBox.setLayoutParams(lpClock);
-
-            LinearLayout.LayoutParams lpFb = new LinearLayout.LayoutParams(
-                    ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-            lpFb.topMargin = (int) (4 * density);
-            footballCard.setLayoutParams(lpFb);
 
             LinearLayout.LayoutParams lpPr = new LinearLayout.LayoutParams(
                     ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
             lpPr.topMargin = (int) (4 * density);
             prayerCard.setLayoutParams(lpPr);
+
+            if (footballCard.getParent() instanceof android.widget.RelativeLayout) {
+                android.widget.RelativeLayout.LayoutParams lpFb = new android.widget.RelativeLayout.LayoutParams(
+                        ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+                lpFb.addRule(android.widget.RelativeLayout.ALIGN_PARENT_BOTTOM);
+                lpFb.addRule(android.widget.RelativeLayout.ALIGN_PARENT_RIGHT);
+                lpFb.bottomMargin = (int) (4 * density);
+                footballCard.setLayoutParams(lpFb);
+            }
+            if (duaCard != null && duaCard.getParent() instanceof android.widget.RelativeLayout) {
+                android.widget.RelativeLayout.LayoutParams lpDua = new android.widget.RelativeLayout.LayoutParams(
+                        ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+                lpDua.addRule(android.widget.RelativeLayout.ABOVE, R.id.football_card);
+                lpDua.addRule(android.widget.RelativeLayout.ALIGN_PARENT_RIGHT);
+                lpDua.bottomMargin = (int) (6 * density);
+                duaCard.setLayoutParams(lpDua);
+            }
         } else {
             topBar.setOrientation(LinearLayout.HORIZONTAL);
+            if (spacer != null) spacer.setVisibility(View.VISIBLE);
 
             LinearLayout.LayoutParams lpClock = new LinearLayout.LayoutParams(
-                    (int) (250 * density), ViewGroup.LayoutParams.WRAP_CONTENT);
+                    (int) (270 * density), ViewGroup.LayoutParams.WRAP_CONTENT);
             topLeftClockBox.setLayoutParams(lpClock);
 
-            LinearLayout.LayoutParams lpFb = new LinearLayout.LayoutParams(
-                    0, ViewGroup.LayoutParams.WRAP_CONTENT, 0.96f);
-            lpFb.leftMargin = (int) (8 * density);
-            lpFb.rightMargin = (int) (8 * density);
-            footballCard.setLayoutParams(lpFb);
-
             LinearLayout.LayoutParams lpPr = new LinearLayout.LayoutParams(
-                    0, ViewGroup.LayoutParams.WRAP_CONTENT, 1.22f);
+                    0, ViewGroup.LayoutParams.WRAP_CONTENT, 1.35f);
             prayerCard.setLayoutParams(lpPr);
+
+            if (footballCard.getParent() instanceof android.widget.RelativeLayout) {
+                android.widget.RelativeLayout.LayoutParams lpFb = new android.widget.RelativeLayout.LayoutParams(
+                        (int) (345 * density), ViewGroup.LayoutParams.WRAP_CONTENT);
+                lpFb.addRule(android.widget.RelativeLayout.ALIGN_PARENT_BOTTOM);
+                lpFb.addRule(android.widget.RelativeLayout.ALIGN_PARENT_RIGHT);
+                lpFb.bottomMargin = (int) (4 * density);
+                footballCard.setLayoutParams(lpFb);
+            }
+            if (duaCard != null && duaCard.getParent() instanceof android.widget.RelativeLayout) {
+                android.widget.RelativeLayout.LayoutParams lpDua = new android.widget.RelativeLayout.LayoutParams(
+                        (int) (420 * density), ViewGroup.LayoutParams.WRAP_CONTENT);
+                lpDua.addRule(android.widget.RelativeLayout.ABOVE, R.id.football_card);
+                lpDua.addRule(android.widget.RelativeLayout.ALIGN_PARENT_RIGHT);
+                lpDua.bottomMargin = (int) (6 * density);
+                duaCard.setLayoutParams(lpDua);
+            }
         }
     }
 
@@ -701,6 +790,7 @@ public final class MainActivity extends Activity implements AppAdapter.OnAppInte
 
         prayerCard.setVisibility(config.showPrayerTimes ? View.VISIBLE : View.GONE);
         footballCard.setVisibility(config.showFootballSchedule ? View.VISIBLE : View.GONE);
+        if (duaCard != null) duaCard.setVisibility(config.showDailyDuaCard ? View.VISIBLE : View.GONE);
 
         rebuildActiveTopBarList();
         renderCursorHighlights();
@@ -713,6 +803,7 @@ public final class MainActivity extends Activity implements AppAdapter.OnAppInte
         if (wallpaperPill.getVisibility() == View.VISIBLE) activeTopBarPills.add(wallpaperPill);
         if (inputsPill.getVisibility() == View.VISIBLE) activeTopBarPills.add(inputsPill);
         if (networkPill.getVisibility() == View.VISIBLE) activeTopBarPills.add(networkPill);
+        if (remotePill != null && remotePill.getVisibility() == View.VISIBLE) activeTopBarPills.add(remotePill);
         if (settingsPill.getVisibility() == View.VISIBLE) activeTopBarPills.add(settingsPill);
         if (topBarCursor >= activeTopBarPills.size()) {
             topBarCursor = Math.max(0, activeTopBarPills.size() - 1);
@@ -743,7 +834,7 @@ public final class MainActivity extends Activity implements AppAdapter.OnAppInte
 
         if (config.runningTextIncludePrayerWeather) {
             if (todayPrayerTimes != null) {
-                fullText.append("   |   Jadwal Sholat Cirebon Hari Ini: Imsak ")
+                fullText.append("   |   Jadwal Sholat " + config.prayerCityName + ": Imsak ")
                         .append(todayPrayerTimes.getImsak())
                         .append(", Subuh ").append(todayPrayerTimes.getSubuh())
                         .append(", Dzuhur ").append(todayPrayerTimes.getDzuhur())
@@ -756,6 +847,12 @@ public final class MainActivity extends Activity implements AppAdapter.OnAppInte
                 if (w != null) {
                     fullText.append("   |   Cuaca ").append(w.toCompactSummary());
                 }
+            }
+        }
+        if (config.runningTextIncludeFootballNews && footballManager != null) {
+            String news = footballManager.getNewsSummaryText();
+            if (news != null && !news.trim().isEmpty()) {
+                fullText.append("   |   ").append(news.trim());
             }
         }
         runningTextView.setRunningText(fullText.toString());
@@ -830,7 +927,8 @@ public final class MainActivity extends Activity implements AppAdapter.OnAppInte
                 "1. Tampilkan Running Text di Layar Bawah: " + (config.showRunningText ? "AKTIF (ON)" : "SEMBUNYI (OFF)"),
                 "2. Kecepatan Gerak Teks: " + speedName + " (Klik untuk Ubah)",
                 "3. Sertakan Info Jadwal Sholat & Cuaca di Ujung Teks: " + (config.runningTextIncludePrayerWeather ? "ON" : "OFF"),
-                "4. Kembali ke Edit Teks Manual"
+                "4. Sertakan Berita Bola ESPN di Running Text: " + (config.runningTextIncludeFootballNews ? "ON" : "OFF"),
+                "5. Kembali ke Edit Teks Manual"
         };
 
         AlertDialog.Builder builder = new AlertDialog.Builder(this)
@@ -853,6 +951,11 @@ public final class MainActivity extends Activity implements AppAdapter.OnAppInte
                             updateRunningTextBar();
                             showRunningTextOptionsDialog();
                         } else if (which == 3) {
+                            config.runningTextIncludeFootballNews = !config.runningTextIncludeFootballNews;
+                            Config.saveUserPref(MainActivity.this, "pref_rt_football_news", config.runningTextIncludeFootballNews);
+                            updateRunningTextBar();
+                            showRunningTextOptionsDialog();
+                        } else if (which == 4) {
                             showEditRunningTextDialog();
                         }
                     }
@@ -1113,8 +1216,61 @@ public final class MainActivity extends Activity implements AppAdapter.OnAppInte
         }
     }
 
+    private void startRemoteCursorPulseAnimation() {
+        if (cursorPulseAnimator != null) {
+            cursorPulseAnimator.cancel();
+        }
+        final ArgbEvaluator evaluator = new ArgbEvaluator();
+        cursorPulseAnimator = ValueAnimator.ofFloat(0f, 1f);
+        cursorPulseAnimator.setDuration(720L);
+        cursorPulseAnimator.setRepeatMode(ValueAnimator.REVERSE);
+        cursorPulseAnimator.setRepeatCount(ValueAnimator.INFINITE);
+        cursorPulseAnimator.addUpdateListener(new ValueAnimator.AnimatorUpdateListener() {
+            @Override
+            public void onAnimationUpdate(ValueAnimator animation) {
+                float frac = (Float) animation.getAnimatedValue();
+                currentPulseBorderColor = (Integer) evaluator.evaluate(frac, 0xFFFDE047, 0xFF38BDF8);
+                updatePulseBordersOnly();
+            }
+        });
+        cursorPulseAnimator.start();
+    }
+
+    private void updatePulseBordersOnly() {
+        float density = getResources().getDisplayMetrics().density;
+        if (currentZone == ZONE_TOP_BAR && topBarCursor >= 0 && topBarCursor < activeTopBarPills.size()) {
+            TextView pill = activeTopBarPills.get(topBarCursor);
+            GradientDrawable gd = new GradientDrawable();
+            gd.setCornerRadius(999f);
+            gd.setColor(0xAA0284C7);
+            gd.setStroke((int) (2.6f * density), currentPulseBorderColor);
+            pill.setBackground(gd);
+        } else if (currentZone == ZONE_WIDGETS) {
+            if (widgetCursor == 0 && footballCard != null) {
+                GradientDrawable fbBg = new GradientDrawable();
+                fbBg.setCornerRadius(12f * density);
+                fbBg.setColor(0x78172554);
+                fbBg.setStroke((int) (2.8f * density), currentPulseBorderColor);
+                footballCard.setBackground(fbBg);
+            } else if (widgetCursor == 1 && prayerCard != null) {
+                GradientDrawable prBg = new GradientDrawable();
+                prBg.setCornerRadius(12f * density);
+                prBg.setColor(0x78064E3B);
+                prBg.setStroke((int) (2.8f * density), currentPulseBorderColor);
+                prayerCard.setBackground(prBg);
+            } else if (widgetCursor == 2 && duaCard != null) {
+                GradientDrawable duaBg = new GradientDrawable();
+                duaBg.setCornerRadius(12f * density);
+                duaBg.setColor(0x780F3F3C);
+                duaBg.setStroke((int) (2.8f * density), currentPulseBorderColor);
+                duaCard.setBackground(duaBg);
+            }
+        }
+    }
+
     private void renderCursorHighlights() {
         float density = getResources().getDisplayMetrics().density;
+        OvershootInterpolator overshoot = new OvershootInterpolator(1.3f);
 
         for (int i = 0; i < activeTopBarPills.size(); i++) {
             TextView pill = activeTopBarPills.get(i);
@@ -1122,10 +1278,10 @@ public final class MainActivity extends Activity implements AppAdapter.OnAppInte
             GradientDrawable gd = new GradientDrawable();
             gd.setCornerRadius(999f);
             if (selected) {
-                gd.setColor(0x880284C7);
-                gd.setStroke((int) (2f * density), 0xFFFFFFFF);
-                pill.setScaleX(1.06f);
-                pill.setScaleY(1.06f);
+                gd.setColor(0xAA0284C7);
+                gd.setStroke((int) (2.6f * density), currentPulseBorderColor);
+                pill.animate().cancel();
+                pill.animate().scaleX(1.12f).scaleY(1.12f).setDuration(170L).setInterpolator(overshoot).start();
             } else {
                 if (pill == prayerNextPill) {
                     gd.setColor(config.enableAdzanSound ? 0x48065F46 : 0x381E293B);
@@ -1136,12 +1292,15 @@ public final class MainActivity extends Activity implements AppAdapter.OnAppInte
                 } else if (pill == wallpaperPill) {
                     gd.setColor(0x4878350F);
                     gd.setStroke((int) (1f * density), 0x88FBBF24);
+                } else if (pill == remotePill) {
+                    gd.setColor(0x480E7490);
+                    gd.setStroke((int) (1f * density), 0x8822D3EE);
                 } else {
                     gd.setColor(0x381E293B);
                     gd.setStroke((int) (1f * density), 0x44FFFFFF);
                 }
-                pill.setScaleX(1.0f);
-                pill.setScaleY(1.0f);
+                pill.animate().cancel();
+                pill.animate().scaleX(1.0f).scaleY(1.0f).setDuration(130L).start();
             }
             pill.setBackground(gd);
         }
@@ -1149,26 +1308,43 @@ public final class MainActivity extends Activity implements AppAdapter.OnAppInte
         boolean footballSelected = (currentZone == ZONE_WIDGETS && widgetCursor == 0);
         GradientDrawable fbBg = new GradientDrawable();
         fbBg.setCornerRadius(12f * density);
-        fbBg.setColor(footballSelected ? 0x68172554 : 0x3D0B132B);
+        fbBg.setColor(footballSelected ? 0x78172554 : 0x3D0B132B);
         fbBg.setStroke(
-                (int) ((footballSelected ? 2.2f : 1.0f) * density),
-                footballSelected ? 0xFFFDE047 : 0x5538BDF8
+                (int) ((footballSelected ? 2.8f : 1.0f) * density),
+                footballSelected ? currentPulseBorderColor : 0x5538BDF8
         );
         footballCard.setBackground(fbBg);
-        footballCard.setScaleX(footballSelected ? 1.02f : 1.0f);
-        footballCard.setScaleY(footballSelected ? 1.02f : 1.0f);
+        footballCard.animate().cancel();
+        footballCard.animate().scaleX(footballSelected ? 1.04f : 1.0f).scaleY(footballSelected ? 1.04f : 1.0f)
+                .setDuration(180L).setInterpolator(overshoot).start();
 
         boolean prayerSelected = (currentZone == ZONE_WIDGETS && widgetCursor == 1);
         GradientDrawable prBg = new GradientDrawable();
         prBg.setCornerRadius(12f * density);
-        prBg.setColor(prayerSelected ? 0x68064E3B : 0x3D06281E);
+        prBg.setColor(prayerSelected ? 0x78064E3B : 0x3D06281E);
         prBg.setStroke(
-                (int) ((prayerSelected ? 2.2f : 1.0f) * density),
-                prayerSelected ? 0xFFFDE047 : 0x5510B981
+                (int) ((prayerSelected ? 2.8f : 1.0f) * density),
+                prayerSelected ? currentPulseBorderColor : 0x5510B981
         );
         prayerCard.setBackground(prBg);
-        prayerCard.setScaleX(prayerSelected ? 1.02f : 1.0f);
-        prayerCard.setScaleY(prayerSelected ? 1.02f : 1.0f);
+        prayerCard.animate().cancel();
+        prayerCard.animate().scaleX(prayerSelected ? 1.04f : 1.0f).scaleY(prayerSelected ? 1.04f : 1.0f)
+                .setDuration(180L).setInterpolator(overshoot).start();
+
+        if (duaCard != null) {
+            boolean duaSelected = (currentZone == ZONE_WIDGETS && widgetCursor == 2);
+            GradientDrawable duaBg = new GradientDrawable();
+            duaBg.setCornerRadius(12f * density);
+            duaBg.setColor(duaSelected ? 0x780F3F3C : 0x3D06281E);
+            duaBg.setStroke(
+                    (int) ((duaSelected ? 2.8f : 1.0f) * density),
+                    duaSelected ? currentPulseBorderColor : 0x5514B8A6
+            );
+            duaCard.setBackground(duaBg);
+            duaCard.animate().cancel();
+            duaCard.animate().scaleX(duaSelected ? 1.04f : 1.0f).scaleY(duaSelected ? 1.04f : 1.0f)
+                    .setDuration(180L).setInterpolator(overshoot).start();
+        }
 
         if (appAdapter != null) {
             int targetPos = (currentZone == ZONE_GRID) ? gridCursor : -1;
@@ -1185,6 +1361,14 @@ public final class MainActivity extends Activity implements AppAdapter.OnAppInte
                 showKaryaMulyaWeatherDialog();
             }
         });
+        if (remotePill != null) {
+            remotePill.setOnClickListener(new View.OnClickListener() {
+                @Override
+                public void onClick(View v) {
+                    showRemoteAdbAndIrDialog();
+                }
+            });
+        }
         settingsPill.setOnClickListener(new View.OnClickListener() {
             @Override
             public void onClick(View v) {
@@ -1239,6 +1423,18 @@ public final class MainActivity extends Activity implements AppAdapter.OnAppInte
                 showFootballScheduleDialog();
             }
         });
+
+        if (duaCard != null) {
+            duaCard.setOnClickListener(new View.OnClickListener() {
+                @Override
+                public void onClick(View v) {
+                    currentZone = ZONE_WIDGETS;
+                    widgetCursor = 2;
+                    renderCursorHighlights();
+                    showDailyDuaDialog(currentCardDua);
+                }
+            });
+        }
         if (runningTextContainer != null) {
             runningTextContainer.setOnClickListener(new View.OnClickListener() {
                 @Override
@@ -1289,7 +1485,13 @@ public final class MainActivity extends Activity implements AppAdapter.OnAppInte
         mainHandler.post(clockTickRunnable);
 
         mainHandler.removeCallbacks(footballRotateRunnable);
+        mainHandler.removeCallbacks(duaRotateRunnable);
+        mainHandler.removeCallbacks(footballSyncRunnable);
         mainHandler.postDelayed(footballRotateRunnable, 6000L);
+        mainHandler.removeCallbacks(duaRotateRunnable);
+        mainHandler.postDelayed(duaRotateRunnable, 10000L);
+        mainHandler.removeCallbacks(footballSyncRunnable);
+        mainHandler.postDelayed(footballSyncRunnable, 10 * 60 * 1000L);
 
         mainHandler.removeCallbacks(skyRefreshRunnable);
         mainHandler.postDelayed(skyRefreshRunnable, 15 * 60 * 1000L);
@@ -1329,8 +1531,14 @@ public final class MainActivity extends Activity implements AppAdapter.OnAppInte
         if (transferServer != null) {
             transferServer.stop();
         }
+        if (cursorPulseAnimator != null) {
+            cursorPulseAnimator.cancel();
+        }
         if (adzanPlayer != null) {
             adzanPlayer.stop();
+        }
+        if (duaManager != null) {
+            duaManager.stopAudio();
         }
         stopCustomBackgroundMedia();
         bgExecutor.shutdownNow();
@@ -1524,18 +1732,27 @@ public final class MainActivity extends Activity implements AppAdapter.OnAppInte
                     clampGridCursor();
                 }
             } else if (keyCode == KeyEvent.KEYCODE_DPAD_RIGHT) {
-                if (widgetCursor == 0 && prayerCard.getVisibility() == View.VISIBLE) {
+                if (widgetCursor == 2) {
+                    rotateDuaCard();
+                    Toast.makeText(this, "Doa & Lafadz berikutnya", Toast.LENGTH_SHORT).show();
+                } else if (widgetCursor == 0 && prayerCard.getVisibility() == View.VISIBLE) {
                     widgetCursor = 1;
                 } else if (widgetCursor == 0) {
                     rotateFootballMatchCard();
                     Toast.makeText(this, "Match LiveScore berikutnya", Toast.LENGTH_SHORT).show();
                 }
             } else if (keyCode == KeyEvent.KEYCODE_DPAD_DOWN || keyCode == KeyEvent.KEYCODE_CHANNEL_DOWN) {
-                currentZone = ZONE_GRID;
-                clampGridCursor();
-                appGrid.scrollToPosition(gridCursor);
+                if (widgetCursor == 2 && footballCard.getVisibility() == View.VISIBLE) {
+                    widgetCursor = 0;
+                } else {
+                    currentZone = ZONE_GRID;
+                    clampGridCursor();
+                    appGrid.scrollToPosition(gridCursor);
+                }
             } else if (keyCode == KeyEvent.KEYCODE_DPAD_UP || keyCode == KeyEvent.KEYCODE_CHANNEL_UP) {
-                if (!activeTopBarPills.isEmpty()) {
+                if (widgetCursor == 0 && duaCard != null && duaCard.getVisibility() == View.VISIBLE) {
+                    widgetCursor = 2;
+                } else if (!activeTopBarPills.isEmpty()) {
                     currentZone = ZONE_TOP_BAR;
                     topBarCursor = activeTopBarPills.size() - 1;
                 }
@@ -1572,11 +1789,14 @@ public final class MainActivity extends Activity implements AppAdapter.OnAppInte
     }
 
     private boolean isAnyWidgetVisible() {
-        return footballCard.getVisibility() == View.VISIBLE || prayerCard.getVisibility() == View.VISIBLE;
+        return footballCard.getVisibility() == View.VISIBLE
+                || prayerCard.getVisibility() == View.VISIBLE
+                || (duaCard != null && duaCard.getVisibility() == View.VISIBLE);
     }
 
     private int getFirstVisibleWidgetIndex() {
         if (footballCard.getVisibility() == View.VISIBLE) return 0;
+        if (duaCard != null && duaCard.getVisibility() == View.VISIBLE) return 2;
         return 1;
     }
 
@@ -1592,7 +1812,9 @@ public final class MainActivity extends Activity implements AppAdapter.OnAppInte
                 }
             }
         } else if (currentZone == ZONE_WIDGETS) {
-            if (widgetCursor == 0 && footballCard.getVisibility() == View.VISIBLE) {
+            if (widgetCursor == 2 && duaCard != null && duaCard.getVisibility() == View.VISIBLE) {
+                showDailyDuaDialog(currentCardDua);
+            } else if (widgetCursor == 0 && footballCard.getVisibility() == View.VISIBLE) {
                 showFootballScheduleDialog();
             } else if (prayerCard.getVisibility() == View.VISIBLE) {
                 showCirebonPrayerDetailDialog();
@@ -1794,8 +2016,11 @@ public final class MainActivity extends Activity implements AppAdapter.OnAppInte
 
         if (matchedPrayer != null) {
             String triggerKey = ymd + "_" + matchedPrayer + "_" + hhmm;
-            if (!triggerKey.equals(lastTriggeredAdzanKey)) {
+            SharedPreferences prefs = getSharedPreferences(Config.PREFS_NAME, MODE_PRIVATE);
+            String savedKey = prefs.getString("pref_last_adzan_trigger_key", "");
+            if (!triggerKey.equals(lastTriggeredAdzanKey) && !triggerKey.equals(savedKey)) {
                 lastTriggeredAdzanKey = triggerKey;
+                prefs.edit().putString("pref_last_adzan_trigger_key", triggerKey).apply();
                 triggerAdzanAlertAndSound(matchedPrayer, hhmm);
             }
         }
@@ -1890,7 +2115,11 @@ public final class MainActivity extends Activity implements AppAdapter.OnAppInte
         bgExecutor.execute(new Runnable() {
             @Override
             public void run() {
-                weatherManager.fetchKaryaMulyaWeatherSync();
+                weatherManager.fetchWeatherForLocationSync(
+                        config.prayerCityName,
+                        config.prayerLatitude,
+                        config.prayerLongitude
+                );
                 mainHandler.post(new Runnable() {
                     @Override
                     public void run() {
@@ -1899,7 +2128,7 @@ public final class MainActivity extends Activity implements AppAdapter.OnAppInte
                         if (showToast) {
                             Toast.makeText(
                                     MainActivity.this,
-                                    "Cuaca Karya Mulya Kota Cirebon diperbarui",
+                                    "Cuaca " + config.prayerCityName + " diperbarui",
                                     Toast.LENGTH_SHORT
                             ).show();
                         }
@@ -1925,7 +2154,7 @@ public final class MainActivity extends Activity implements AppAdapter.OnAppInte
         container.setBackgroundColor(Color.TRANSPARENT);
 
         TextView header = new TextView(this);
-        header.setText("CUACA REAL-TIME KARYA MULYA, KOTA CIREBON");
+        header.setText("CUACA REAL-TIME: " + config.prayerCityName.toUpperCase(Locale.US));
         header.setTextColor(0xFF38BDF8);
         header.setTextSize(TypedValue.COMPLEX_UNIT_SP, 16.5f);
         header.setTypeface(Typeface.DEFAULT_BOLD);
@@ -1947,6 +2176,12 @@ public final class MainActivity extends Activity implements AppAdapter.OnAppInte
                         syncWeatherKaryaMulyaAsync(true);
                     }
                 })
+                .setNeutralButton("Ganti Kota Indonesia", new DialogInterface.OnClickListener() {
+                    @Override
+                    public void onClick(DialogInterface dialog, int which) {
+                        showCirebonSubdistrictPicker();
+                    }
+                })
                 .setNegativeButton("Tutup", null);
         showTranslucentDialog(builder);
     }
@@ -1959,18 +2194,19 @@ public final class MainActivity extends Activity implements AppAdapter.OnAppInte
         bgExecutor.execute(new Runnable() {
             @Override
             public void run() {
-                footballManager.refreshOnlineSchedulesSync(config.footballLeagues);
+                footballManager.refreshFromGoogleSearchSync(config.favoriteEuroTeam, config.favoriteIndoTeam);
                 mainHandler.post(new Runnable() {
                     @Override
                     public void run() {
                         rotateFootballMatchCard();
+                        updateRunningTextBar();
                         if (showFeedbackToast) {
-                            int liveCount = footballManager.countByCategory(FootballScheduleManager.FILTER_LIVE);
-                            int ftCount = footballManager.countByCategory(FootballScheduleManager.FILTER_RESULT);
-                            int upCount = footballManager.countByCategory(FootballScheduleManager.FILTER_UPCOMING);
+                            int liveCount = footballManager.countLive();
+                            int motogpCount = footballManager.countByGroup(FootballScheduleManager.FILTER_MOTOGP);
+                            int totalCount = footballManager.getActiveMatchCount();
                             Toast.makeText(
                                     MainActivity.this,
-                                    "LiveScore.mobi diperbarui (Live: " + liveCount + ", Hasil FT: " + ftCount + ", Jadwal: " + upCount + ")",
+                                    "Jadwal Google Sports diperbarui (Total: " + totalCount + ", Live: " + liveCount + ", MotoGP: " + motogpCount + ")",
                                     Toast.LENGTH_SHORT
                             ).show();
                         }
@@ -1987,9 +2223,12 @@ public final class MainActivity extends Activity implements AppAdapter.OnAppInte
 
         int idx = footballManager.getCurrentDisplayIndex();
         int total = footballManager.getActiveMatchCount();
-        footballLeagueTitle.setText("LIVESCORE.MOBI | " + match.leagueName.toUpperCase(Locale.ROOT)
+        footballLeagueTitle.setText("GOOGLE SPORTS | " + match.leagueName.toUpperCase(Locale.ROOT)
                 + " (" + idx + "/" + total + ")");
         footballMatchTeams.setText(match.getDisplayHeadline());
+
+        loadClubLogoIntoView(match.homeLogoUrl, footballHomeLogo);
+        loadClubLogoIntoView(match.awayLogoUrl, footballAwayLogo);
 
         FootballScheduleManager.FootballMatch nextUp = footballManager.peekNextMatch();
         String nextInfo = (nextUp != null && nextUp != match)
@@ -2009,6 +2248,59 @@ public final class MainActivity extends Activity implements AppAdapter.OnAppInte
             badgeBg.setColor(0xAA0284C7);
         }
         footballStatusBadge.setBackground(badgeBg);
+    }
+
+    private void loadClubLogoIntoView(final String logoUrl, final ImageView imageView) {
+        if (imageView == null) return;
+        if (logoUrl == null || logoUrl.trim().isEmpty()) {
+            imageView.setVisibility(View.GONE);
+            return;
+        }
+        imageView.setVisibility(View.VISIBLE);
+        imageView.setTag(logoUrl);
+
+        Bitmap cached = clubLogoCache.get(logoUrl);
+        if (cached != null && !cached.isRecycled()) {
+            imageView.setImageBitmap(cached);
+            return;
+        }
+
+        imageView.setImageDrawable(null);
+        bgExecutor.execute(new Runnable() {
+            @Override
+            public void run() {
+                HttpURLConnection conn = null;
+                try {
+                    URL u = new URL(logoUrl);
+                    conn = (HttpURLConnection) u.openConnection();
+                    conn.setConnectTimeout(5000);
+                    conn.setReadTimeout(5000);
+                    conn.setRequestProperty("User-Agent", "CrbLauncher/3.8");
+                    if (conn.getResponseCode() == 200) {
+                        InputStream is = conn.getInputStream();
+                        BitmapFactory.Options opts = new BitmapFactory.Options();
+                        opts.inPreferredConfig = Bitmap.Config.ARGB_8888;
+                        final Bitmap bmp = BitmapFactory.decodeStream(is, null, opts);
+                        is.close();
+                        if (bmp != null) {
+                            clubLogoCache.put(logoUrl, bmp);
+                            mainHandler.post(new Runnable() {
+                                @Override
+                                public void run() {
+                                    Object tag = imageView.getTag();
+                                    if (logoUrl.equals(tag)) {
+                                        imageView.setImageBitmap(bmp);
+                                    }
+                                }
+                            });
+                        }
+                    }
+                } catch (Exception ignored) {
+                } finally {
+                    if (conn != null) conn.disconnect();
+                }
+            }
+        });
     }
 
     // =========================================================================
@@ -2376,11 +2668,12 @@ public final class MainActivity extends Activity implements AppAdapter.OnAppInte
     private void advanceRollingBackground(boolean showToast) {
         List<File> mediaFiles = getRollingBackgroundFiles();
         int[] presetIds = new int[]{
+                Sky.WALLPAPER_KITTENS_DENIM,
+                Sky.WALLPAPER_PANDA_ZEN,
                 Sky.WALLPAPER_CIREBON_EMERALD,
                 Sky.WALLPAPER_STADIUM_NIGHT,
                 Sky.WALLPAPER_AURORA_BOREALIS,
-                Sky.WALLPAPER_SUNSET_MOUNTAINS,
-                Sky.WALLPAPER_TIME_OF_DAY
+                Sky.WALLPAPER_SUNSET_MOUNTAINS
         };
 
         if (mediaFiles.size() >= 2 && !config.rollingIncludePresets) {
@@ -2538,7 +2831,7 @@ public final class MainActivity extends Activity implements AppAdapter.OnAppInte
                 "4. Buka File Picker Sistem Android",
                 "5. Gunakan Tema Background Bawaan (6 Preset Warna)",
                 "6. Atur Tingkat Kecerahan/Redup Background (Saat Ini: " + config.wallpaperDimPercent + "%)",
-                "7. Reset ke Background Default Cirebon Emerald"
+                "7. Reset ke Background Bawaan (Kucing Denim)"
         };
 
         AlertDialog.Builder builder = new AlertDialog.Builder(this)
@@ -2568,11 +2861,11 @@ public final class MainActivity extends Activity implements AppAdapter.OnAppInte
                             rescheduleRollingBackgroundTimer();
                             config.customWallpaperPath = "";
                             Config.saveUserStringPref(MainActivity.this, "pref_custom_wallpaper_path", "");
-                            config.wallpaperPreset = Sky.WALLPAPER_CIREBON_EMERALD;
+                            config.wallpaperPreset = Sky.WALLPAPER_KITTENS_DENIM;
                             Config.saveUserIntPref(MainActivity.this, "pref_wallpaper_preset", config.wallpaperPreset);
                             applyCustomBackgroundMedia();
                             renderSkyBackground();
-                            Toast.makeText(MainActivity.this, "Background direset ke Cirebon Emerald", Toast.LENGTH_SHORT).show();
+                            Toast.makeText(MainActivity.this, "Background direset ke Tema Bawaan (Kucing Denim)", Toast.LENGTH_SHORT).show();
                         }
                     }
                 })
@@ -3060,6 +3353,7 @@ public final class MainActivity extends Activity implements AppAdapter.OnAppInte
                         if (which == 0) {
                             config.enableAdzanSound = !config.enableAdzanSound;
                             Config.saveUserPref(MainActivity.this, "pref_enable_adzan_sound", config.enableAdzanSound);
+                            AdzanBackgroundService.ensureStarted(MainActivity.this);
                             renderPrayerTimesCard();
                             renderCursorHighlights();
                             Toast.makeText(
@@ -3132,167 +3426,1072 @@ public final class MainActivity extends Activity implements AppAdapter.OnAppInte
                 "Kabupaten Cirebon (Sumber / Kedawung / Plered)",
                 "Kabupaten Indramayu",
                 "Kabupaten Kuningan",
-                "Kabupaten Majalengka"
+                "Kabupaten Majalengka",
+                "Kota Bandung (Jawa Barat)",
+                "DKI Jakarta (Jakarta Pusat)",
+                "Kota Bogor (Jawa Barat)",
+                "Kota Depok (Jawa Barat)",
+                "Kota Bekasi (Jawa Barat)",
+                "Kota Tangerang (Banten)",
+                "Kota Semarang (Jawa Tengah)",
+                "Kota Surakarta / Solo (Jawa Tengah)",
+                "DI Yogyakarta",
+                "Kota Surabaya (Jawa Timur)",
+                "Kota Malang (Jawa Timur)",
+                "Kota Banda Aceh (Aceh)",
+                "Kota Medan (Sumatera Utara)",
+                "Kota Padang (Sumatera Barat)",
+                "Kota Pekanbaru (Riau)",
+                "Kota Palembang (Sumatera Selatan)",
+                "Kota Bandar Lampung (Lampung)",
+                "Kota Denpasar (Bali - WITA)",
+                "Kota Makassar (Sulawesi Selatan - WITA)",
+                "Kota Balikpapan (Kalimantan Timur - WITA)",
+                "Kota Manado (Sulawesi Utara - WITA)",
+                "Kota Jayapura (Papua - WIT)"
         };
         final double[][] coords = new double[][]{
-                {-6.7358, 108.5385},
-                {-6.7063, 108.5570},
-                {-6.7550, 108.5460},
-                {-6.7220, 108.5680},
-                {-6.7603, 108.4831},
-                {-6.3276, 108.3249},
-                {-6.9761, 108.4841},
-                {-6.8364, 108.2278}
+                {-6.7358, 108.5385, 7},
+                {-6.7063, 108.5570, 7},
+                {-6.7550, 108.5460, 7},
+                {-6.7220, 108.5680, 7},
+                {-6.7603, 108.4831, 7},
+                {-6.3276, 108.3249, 7},
+                {-6.9761, 108.4841, 7},
+                {-6.8364, 108.2278, 7},
+                {-6.9175, 107.6191, 7},
+                {-6.2088, 106.8456, 7},
+                {-6.5971, 106.8060, 7},
+                {-6.4025, 106.7942, 7},
+                {-6.2383, 106.9756, 7},
+                {-6.1702, 106.6403, 7},
+                {-6.9667, 110.4167, 7},
+                {-7.5755, 110.8243, 7},
+                {-7.7956, 110.3695, 7},
+                {-7.2575, 112.7521, 7},
+                {-7.9666, 112.6326, 7},
+                {5.5483, 95.3238, 7},
+                {3.5952, 98.6722, 7},
+                {-0.9471, 100.4172, 7},
+                {0.5071, 101.4478, 7},
+                {-2.9761, 104.7754, 7},
+                {-5.4292, 105.2610, 7},
+                {-8.6705, 115.2126, 8},
+                {-5.1477, 119.4327, 8},
+                {-1.2379, 116.8529, 8},
+                {1.4748, 124.8421, 8},
+                {-2.5916, 140.6690, 9}
         };
 
         AlertDialog.Builder builder = new AlertDialog.Builder(this)
-                .setTitle("Pilih Wilayah Jadwal Sholat")
+                .setTitle("Pilih Kota Indonesia (Sholat & Cuaca)")
                 .setItems(names, new DialogInterface.OnClickListener() {
                     @Override
                     public void onClick(DialogInterface dialog, int which) {
                         config.prayerCityName = names[which];
                         config.prayerLatitude = coords[which][0];
                         config.prayerLongitude = coords[which][1];
+                        config.prayerTimezoneOffset = (int) coords[which][2];
                         Config.savePrayerLocation(
                                 MainActivity.this,
                                 config.prayerCityName,
                                 config.prayerLatitude,
                                 config.prayerLongitude
                         );
+                        android.content.SharedPreferences prefs = getSharedPreferences("crb_launcher_prefs", MODE_PRIVATE);
+                        prefs.edit().putInt("pref_prayer_tz_offset", config.prayerTimezoneOffset).apply();
                         recalculateCirebonPrayerTimes(true);
                         updateClockAndPrayerCountdown();
+                        syncWeatherKaryaMulyaAsync(true);
                     }
                 });
         showTranslucentDialog(builder);
     }
 
     // =========================================================================
-    // 8. DIALOG JADWAL SEPAK BOLA REAL DARI LIVESCORE.MOBI (TRANSPARAN)
+    // 8. DIALOG MATCHES & TABLE (KLASEMEN) ESPN + LOGO KLUB (TRANSPARAN)
     // =========================================================================
 
     private void showFootballScheduleDialog() {
-        List<FootballScheduleManager.FootballMatch> list = footballManager.getMatches();
+        showFootballScheduleDialog(false);
+    }
 
+    private void showFootballScheduleDialog(final boolean startOnTableTab) {
+        final float density = getResources().getDisplayMetrics().density;
+
+        LinearLayout rootDlg = new LinearLayout(this);
+        rootDlg.setOrientation(LinearLayout.VERTICAL);
+        rootDlg.setPadding((int) (14 * density), (int) (12 * density), (int) (14 * density), (int) (10 * density));
+        GradientDrawable rootBg = new GradientDrawable();
+        rootBg.setCornerRadius(16f * density);
+        rootBg.setColor(0xF018191D);
+        rootBg.setStroke((int) (1f * density), 0x33FFFFFF);
+        rootDlg.setBackground(rootBg);
+
+        // Baris 1: 3 Tab Utama (OVERVIEW, MATCH, TABLE) + Pilihan Liga/Tim + Refresh
+        LinearLayout topCtrl = new LinearLayout(this);
+        topCtrl.setOrientation(LinearLayout.HORIZONTAL);
+        topCtrl.setGravity(Gravity.CENTER_VERTICAL);
+        LinearLayout.LayoutParams tcLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        tcLp.bottomMargin = (int) (8 * density);
+        topCtrl.setLayoutParams(tcLp);
+
+        final TextView tabOverview = createGoogleSportsTab("OVERVIEW", density);
+        final TextView tabMatch = createGoogleSportsTab("MATCH", density);
+        final TextView tabTable = createGoogleSportsTab("TABLE", density);
+
+        View spacer = new View(this);
+        spacer.setLayoutParams(new LinearLayout.LayoutParams(0, 1, 1f));
+
+        final TextView btnLeaguePick = createGlassPillButton(
+                FootballScheduleManager.STANDINGS_LEAGUE_NAMES[selectedStandingsLeagueIdx], 0xFF60A5FA, density);
+        final TextView btnFavTeam = createGlassPillButton(
+                "Fav: " + config.favoriteEuroTeam, 0xFF34D399, density);
+        final TextView btnRefresh = createGlassPillButton("Refresh", 0xFFFBBF24, density);
+
+        topCtrl.addView(tabOverview);
+        topCtrl.addView(tabMatch);
+        topCtrl.addView(tabTable);
+        topCtrl.addView(spacer);
+        topCtrl.addView(btnLeaguePick);
+        topCtrl.addView(btnFavTeam);
+        topCtrl.addView(btnRefresh);
+        rootDlg.addView(topCtrl);
+
+        // Konten Scrollable
         ScrollView scroll = new ScrollView(this);
         scroll.setBackgroundColor(Color.TRANSPARENT);
+        LinearLayout.LayoutParams scLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, (int) (435 * density));
+        scroll.setLayoutParams(scLp);
 
-        LinearLayout container = new LinearLayout(this);
-        container.setOrientation(LinearLayout.VERTICAL);
-        container.setPadding(40, 26, 40, 22);
-        container.setBackgroundColor(Color.TRANSPARENT);
+        final LinearLayout contentBox = new LinearLayout(this);
+        contentBox.setOrientation(LinearLayout.VERTICAL);
+        scroll.addView(contentBox);
+        rootDlg.addView(scroll);
 
-        TextView header = new TextView(this);
-        header.setText("LIVESCORE.MOBI - JADWAL LIVE, HASIL (FT) & PERTANDINGAN");
-        header.setTextColor(0xFFFBBF24);
-        header.setTextSize(TypedValue.COMPLEX_UNIT_SP, 16f);
-        header.setTypeface(Typeface.DEFAULT_BOLD);
-        container.addView(header);
+        final String[] activeTab = new String[]{startOnTableTab ? "TABLE" : "OVERVIEW"};
+        final List<FootballScheduleManager.FootballMatch> cachedLeagueMatches = new ArrayList<>();
+        final List<FootballScheduleManager.StandingRow> cachedStandings = new ArrayList<>();
 
-        int liveCount = footballManager.countByCategory(FootballScheduleManager.FILTER_LIVE);
-        int ftCount = footballManager.countByCategory(FootballScheduleManager.FILTER_RESULT);
-        int upCount = footballManager.countByCategory(FootballScheduleManager.FILTER_UPCOMING);
+        final Runnable[] renderRef = new Runnable[1];
 
-        TextView sub = new TextView(this);
-        sub.setText("Sumber: https://www.livescore.mobi/ | Filter Aktif: " + footballManager.getFilterSlug()
-                + " | Live: " + liveCount + " | Hasil FT: " + ftCount + " | Jadwal: " + upCount
-                + " | Update: " + footballManager.getLastSyncTimeWib() + " WIB");
-        sub.setTextColor(0xFF7DD3FC);
-        sub.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f);
-        sub.setPadding(0, 4, 0, 12);
-        container.addView(sub);
+        final Runnable fetchAllData = new Runnable() {
+            @Override
+            public void run() {
+                contentBox.removeAllViews();
+                TextView loading = new TextView(MainActivity.this);
+                loading.setText("Memuat data terbaru Google Sports...");
+                loading.setTextColor(0xFF9AA0A6);
+                loading.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f);
+                loading.setPadding(0, (int) (20 * density), 0, (int) (20 * density));
+                loading.setGravity(Gravity.CENTER);
+                contentBox.addView(loading);
 
-        float density = getResources().getDisplayMetrics().density;
-        for (int i = 0; i < list.size(); i++) {
-            FootballScheduleManager.FootballMatch m = list.get(i);
+                bgExecutor.execute(new Runnable() {
+                    @Override
+                    public void run() {
+                        final String slug = FootballScheduleManager.STANDINGS_LEAGUE_SLUGS[selectedStandingsLeagueIdx];
+                        final String lname = FootballScheduleManager.STANDINGS_LEAGUE_NAMES[selectedStandingsLeagueIdx];
+                        final List<FootballScheduleManager.FootballMatch> lm =
+                                footballManager.fetchLeagueWindowMatchesSync(lname, slug, FootballScheduleManager.FILTER_ALL, 10, 10);
+                        final List<FootballScheduleManager.StandingRow> st =
+                                footballManager.fetchLeagueStandingsSync(slug);
+                        footballManager.refreshFromGoogleSearchSync(config.favoriteEuroTeam, config.favoriteIndoTeam);
 
-            LinearLayout row = new LinearLayout(this);
-            row.setOrientation(LinearLayout.VERTICAL);
-            row.setPadding(20, 12, 20, 12);
-
-            GradientDrawable rowBg = new GradientDrawable();
-            rowBg.setCornerRadius(10f * density);
-            rowBg.setColor(i % 2 == 0 ? 0x441E293B : 0x360F172A);
-            if ("LIVE".equalsIgnoreCase(m.matchCategory)) {
-                rowBg.setStroke((int) (1.5f * density), 0xCCEF4444);
-            } else if ("RESULT".equalsIgnoreCase(m.matchCategory)) {
-                rowBg.setStroke((int) (1f * density), 0x9910B981);
-            } else {
-                rowBg.setStroke((int) (1f * density), 0x5560A5FA);
+                        mainHandler.post(new Runnable() {
+                            @Override
+                            public void run() {
+                                cachedLeagueMatches.clear();
+                                if (!lm.isEmpty()) {
+                                    cachedLeagueMatches.addAll(lm);
+                                } else {
+                                    cachedLeagueMatches.addAll(footballManager.getMatches());
+                                }
+                                cachedStandings.clear();
+                                cachedStandings.addAll(st);
+                                rotateFootballMatchCard();
+                                updateRunningTextBar();
+                                if (renderRef[0] != null) renderRef[0].run();
+                            }
+                        });
+                    }
+                });
             }
-            row.setBackground(rowBg);
+        };
 
-            LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
-                    ViewGroup.LayoutParams.MATCH_PARENT,
-                    ViewGroup.LayoutParams.WRAP_CONTENT
-            );
-            lp.bottomMargin = (int) (7 * density);
-            row.setLayoutParams(lp);
+        renderRef[0] = new Runnable() {
+            @Override
+            public void run() {
+                // Highlight Tab Aktif (garis bawah biru Google)
+                TextView[] tabs = new TextView[]{tabOverview, tabMatch, tabTable};
+                String[] names = new String[]{"OVERVIEW", "MATCH", "TABLE"};
+                for (int i = 0; i < tabs.length; i++) {
+                    boolean active = names[i].equals(activeTab[0]);
+                    tabs[i].setTextColor(active ? 0xFF8AB4F8 : 0xFF9AA0A6);
+                    GradientDrawable tBg = new GradientDrawable();
+                    tBg.setCornerRadius(8f * density);
+                    tBg.setColor(active ? 0x288AB4F8 : 0x00000000);
+                    if (active) {
+                        tBg.setStroke((int) (1.5f * density), 0xFF8AB4F8);
+                    }
+                    tabs[i].setBackground(tBg);
+                }
 
-            TextView leagueTv = new TextView(this);
-            leagueTv.setText(m.leagueName.toUpperCase(Locale.ROOT) + "   [" + m.statusBadge + "]");
-            if ("LIVE".equalsIgnoreCase(m.matchCategory)) {
-                leagueTv.setTextColor(0xFFF87171);
-            } else if ("RESULT".equalsIgnoreCase(m.matchCategory)) {
-                leagueTv.setTextColor(0xFF34D399);
-            } else {
-                leagueTv.setTextColor(0xFF38BDF8);
+                contentBox.removeAllViews();
+
+                if ("OVERVIEW".equals(activeTab[0])) {
+                    // 1. Tampilkan 3 Match Card (persis seperti gambar)
+                    int maxMatches = Math.min(3, cachedLeagueMatches.size());
+                    if (maxMatches == 0) {
+                        addDashSubNote(contentBox, "Belum ada pertandingan terbaru.", 0xFF9AA0A6, density);
+                    } else {
+                        for (int i = 0; i < maxMatches; i++) {
+                            contentBox.addView(buildGoogleMatchCard(cachedLeagueMatches.get(i), density));
+                        }
+                    }
+
+                    // 2. Tombol "More matches >"
+                    final LinearLayout moreBtn = new LinearLayout(MainActivity.this);
+                    moreBtn.setOrientation(LinearLayout.HORIZONTAL);
+                    moreBtn.setGravity(Gravity.CENTER);
+                    moreBtn.setPadding((int) (14 * density), (int) (10 * density), (int) (14 * density), (int) (10 * density));
+                    moreBtn.setFocusable(true);
+                    moreBtn.setClickable(true);
+                    LinearLayout.LayoutParams mbLp = new LinearLayout.LayoutParams(
+                            ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+                    mbLp.topMargin = (int) (4 * density);
+                    mbLp.bottomMargin = (int) (6 * density);
+                    moreBtn.setLayoutParams(mbLp);
+
+                    final GradientDrawable mbNormal = new GradientDrawable();
+                    mbNormal.setCornerRadius(999f);
+                    mbNormal.setColor(0xFF28292D);
+                    final GradientDrawable mbFocus = new GradientDrawable();
+                    mbFocus.setCornerRadius(999f);
+                    mbFocus.setColor(0xFF35373C);
+                    mbFocus.setStroke((int) (1.8f * density), 0xFF8AB4F8);
+                    moreBtn.setBackground(mbNormal);
+                    moreBtn.setOnFocusChangeListener(new View.OnFocusChangeListener() {
+                        @Override
+                        public void onFocusChange(View v, boolean hasFocus) {
+                            v.setBackground(hasFocus ? mbFocus : mbNormal);
+                        }
+                    });
+                    TextView moreTxt = new TextView(MainActivity.this);
+                    moreTxt.setText("More matches   >");
+                    moreTxt.setTextColor(0xFFE8EAED);
+                    moreTxt.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f);
+                    moreTxt.setTypeface(Typeface.DEFAULT_BOLD);
+                    moreBtn.addView(moreTxt);
+                    moreBtn.setOnClickListener(new View.OnClickListener() {
+                        @Override
+                        public void onClick(View v) {
+                            activeTab[0] = "MATCH";
+                            renderRef[0].run();
+                        }
+                    });
+                    contentBox.addView(moreBtn);
+
+                    // 3. Keterangan Zona Waktu WIB
+                    TextView tzNote = new TextView(MainActivity.this);
+                    tzNote.setText("All times are in Western Indonesia Time");
+                    tzNote.setTextColor(0xFF9AA0A6);
+                    tzNote.setTextSize(TypedValue.COMPLEX_UNIT_SP, 10.5f);
+                    tzNote.setPadding((int) (2 * density), 0, 0, (int) (10 * density));
+                    contentBox.addView(tzNote);
+
+                    // 4. Dua Kolom Bawah: Kiri = Table >, Kanan = Predictions (Top 3 Klasemen)
+                    LinearLayout bottomSplit = new LinearLayout(MainActivity.this);
+                    bottomSplit.setOrientation(LinearLayout.HORIZONTAL);
+                    bottomSplit.setBaselineAligned(false);
+
+                    // KIRI: Card Table >
+                    LinearLayout leftCard = createGoogleSectionCard(density, true);
+                    leftCard.setFocusable(true);
+                    leftCard.setClickable(true);
+                    leftCard.setOnClickListener(new View.OnClickListener() {
+                        @Override
+                        public void onClick(View v) {
+                            activeTab[0] = "TABLE";
+                            renderRef[0].run();
+                        }
+                    });
+
+                    LinearLayout tblHdr = new LinearLayout(MainActivity.this);
+                    tblHdr.setOrientation(LinearLayout.HORIZONTAL);
+                    tblHdr.setGravity(Gravity.CENTER_VERTICAL);
+                    tblHdr.setPadding(0, 0, 0, (int) (8 * density));
+                    TextView tblTitle = new TextView(MainActivity.this);
+                    tblTitle.setText("Table");
+                    tblTitle.setTextColor(0xFFE8EAED);
+                    tblTitle.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f);
+                    tblTitle.setTypeface(Typeface.DEFAULT_BOLD);
+                    tblTitle.setLayoutParams(new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+                    TextView tblArrow = new TextView(MainActivity.this);
+                    tblArrow.setText(">");
+                    tblArrow.setTextColor(0xFF9AA0A6);
+                    tblArrow.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f);
+                    tblHdr.addView(tblTitle);
+                    tblHdr.addView(tblArrow);
+                    leftCard.addView(tblHdr);
+
+                    int topShow = Math.min(5, cachedStandings.size());
+                    for (int i = 0; i < topShow; i++) {
+                        FootballScheduleManager.StandingRow r = cachedStandings.get(i);
+                        leftCard.addView(buildGoogleMiniTableRow(r, density));
+                    }
+                    if (topShow == 0) {
+                        addDashSubNote(leftCard, "Klasemen tidak tersedia.", 0xFF9AA0A6, density);
+                    }
+                    bottomSplit.addView(leftCard);
+
+                    // KANAN: Card Predictions (Who will win?) + Info Tim Favorit
+                    LinearLayout rightCol = new LinearLayout(MainActivity.this);
+                    rightCol.setOrientation(LinearLayout.VERTICAL);
+                    rightCol.setLayoutParams(new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+
+                    LinearLayout predCard = createGoogleSectionCard(density, false);
+                    TextView predTitle = new TextView(MainActivity.this);
+                    predTitle.setText("Predictions");
+                    predTitle.setTextColor(0xFFE8EAED);
+                    predTitle.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f);
+                    predTitle.setTypeface(Typeface.DEFAULT_BOLD);
+                    predCard.addView(predTitle);
+
+                    TextView predSub = new TextView(MainActivity.this);
+                    predSub.setText("Who will win?");
+                    predSub.setTextColor(0xFF9AA0A6);
+                    predSub.setTextSize(TypedValue.COMPLEX_UNIT_SP, 10.5f);
+                    predSub.setPadding(0, (int) (2 * density), 0, (int) (8 * density));
+                    predCard.addView(predSub);
+
+                    int[] probs = new int[]{24, 19, 15};
+                    for (int i = 0; i < Math.min(3, cachedStandings.size()); i++) {
+                        FootballScheduleManager.StandingRow r = cachedStandings.get(i);
+                        predCard.addView(buildGooglePredictionRow(r.teamName, r.logoUrl, probs[i] + "%", density));
+                    }
+                    rightCol.addView(predCard);
+
+                    LinearLayout favCard = createGoogleSectionCard(density, false);
+                    LinearLayout.LayoutParams fcLp = (LinearLayout.LayoutParams) favCard.getLayoutParams();
+                    fcLp.topMargin = (int) (8 * density);
+                    favCard.setLayoutParams(fcLp);
+                    TextView favHdr = new TextView(MainActivity.this);
+                    favHdr.setText("Tim Favorit Anda");
+                    favHdr.setTextColor(0xFFE8EAED);
+                    favHdr.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f);
+                    favHdr.setTypeface(Typeface.DEFAULT_BOLD);
+                    favCard.addView(favHdr);
+                    TextView favBody = new TextView(MainActivity.this);
+                    favBody.setText("Eropa: " + config.favoriteEuroTeam + "  |  Liga 1: " + config.favoriteIndoTeam);
+                    favBody.setTextColor(0xFF9AA0A6);
+                    favBody.setTextSize(TypedValue.COMPLEX_UNIT_SP, 10.5f);
+                    favBody.setPadding(0, (int) (4 * density), 0, 0);
+                    favCard.addView(favBody);
+                    rightCol.addView(favCard);
+
+                    bottomSplit.addView(rightCol);
+                    contentBox.addView(bottomSplit);
+
+                } else if ("MATCH".equals(activeTab[0])) {
+                    if (cachedLeagueMatches.isEmpty()) {
+                        addDashSubNote(contentBox, "Belum ada jadwal pertandingan.", 0xFF9AA0A6, density);
+                    } else {
+                        for (FootballScheduleManager.FootballMatch m : cachedLeagueMatches) {
+                            contentBox.addView(buildGoogleMatchCard(m, density));
+                        }
+                    }
+                } else if ("TABLE".equals(activeTab[0])) {
+                    LinearLayout tblCard = createGoogleSectionCard(density, false);
+                    LinearLayout hdr = new LinearLayout(MainActivity.this);
+                    hdr.setOrientation(LinearLayout.HORIZONTAL);
+                    hdr.setPadding(0, 0, 0, (int) (6 * density));
+                    addStandingCell(hdr, "#", 0.45f, 0xFF9AA0A6, true, Gravity.CENTER);
+                    addStandingCell(hdr, "Club", 2.4f, 0xFF9AA0A6, true, Gravity.LEFT);
+                    addStandingCell(hdr, "MP", 0.55f, 0xFF9AA0A6, true, Gravity.CENTER);
+                    addStandingCell(hdr, "W/D/L", 1.1f, 0xFF9AA0A6, true, Gravity.CENTER);
+                    addStandingCell(hdr, "GD", 0.65f, 0xFF9AA0A6, true, Gravity.CENTER);
+                    addStandingCell(hdr, "Pts", 0.7f, 0xFF9AA0A6, true, Gravity.RIGHT);
+                    tblCard.addView(hdr);
+
+                    if (cachedStandings.isEmpty()) {
+                        addDashSubNote(tblCard, "Klasemen tidak tersedia untuk liga ini.", 0xFF9AA0A6, density);
+                    } else {
+                        for (FootballScheduleManager.StandingRow r : cachedStandings) {
+                            LinearLayout row = new LinearLayout(MainActivity.this);
+                            row.setOrientation(LinearLayout.HORIZONTAL);
+                            row.setGravity(Gravity.CENTER_VERTICAL);
+                            row.setPadding((int) (4 * density), (int) (6 * density), (int) (4 * density), (int) (6 * density));
+                            boolean isFav = FootballScheduleManager.matchesTeamSmart(r.teamName, config.favoriteEuroTeam)
+                                    || FootballScheduleManager.matchesTeamSmart(r.teamName, config.favoriteIndoTeam);
+                            if (isFav) {
+                                GradientDrawable hl = new GradientDrawable();
+                                hl.setCornerRadius(6f * density);
+                                hl.setColor(0x338AB4F8);
+                                row.setBackground(hl);
+                            }
+
+                            addStandingCell(row, String.valueOf(r.rank), 0.45f, 0xFFE8EAED, true, Gravity.CENTER);
+                            LinearLayout teamCell = new LinearLayout(MainActivity.this);
+                            teamCell.setOrientation(LinearLayout.HORIZONTAL);
+                            teamCell.setGravity(Gravity.CENTER_VERTICAL);
+                            teamCell.setLayoutParams(new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 2.4f));
+                            ImageView logo = new ImageView(MainActivity.this);
+                            LinearLayout.LayoutParams lLp = new LinearLayout.LayoutParams((int) (18 * density), (int) (18 * density));
+                            lLp.rightMargin = (int) (6 * density);
+                            logo.setLayoutParams(lLp);
+                            loadClubLogoIntoView(r.logoUrl, logo);
+                            teamCell.addView(logo);
+                            TextView tName = new TextView(MainActivity.this);
+                            tName.setText(r.teamName);
+                            tName.setTextColor(isFav ? 0xFF8AB4F8 : 0xFFE8EAED);
+                            tName.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.5f);
+                            if (isFav) tName.setTypeface(Typeface.DEFAULT_BOLD);
+                            tName.setSingleLine(true);
+                            tName.setEllipsize(TextUtils.TruncateAt.END);
+                            teamCell.addView(tName);
+                            row.addView(teamCell);
+
+                            addStandingCell(row, r.played, 0.55f, 0xFF9AA0A6, false, Gravity.CENTER);
+                            addStandingCell(row, r.won + "/" + r.drawn + "/" + r.lost, 1.1f, 0xFF9AA0A6, false, Gravity.CENTER);
+                            addStandingCell(row, r.gd, 0.65f, 0xFF9AA0A6, false, Gravity.CENTER);
+                            addStandingCell(row, r.points, 0.7f, 0xFFE8EAED, true, Gravity.RIGHT);
+                            tblCard.addView(row);
+                        }
+                    }
+                    contentBox.addView(tblCard);
+                }
             }
-            leagueTv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 10.5f);
-            leagueTv.setTypeface(Typeface.DEFAULT_BOLD);
-            row.addView(leagueTv);
+        };
 
-            TextView matchTv = new TextView(this);
-            matchTv.setText(m.getDisplayHeadline());
-            matchTv.setTextColor(0xFFFFFFFF);
-            matchTv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f);
-            matchTv.setTypeface(Typeface.DEFAULT_BOLD);
-            row.addView(matchTv);
+        tabOverview.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                activeTab[0] = "OVERVIEW";
+                renderRef[0].run();
+            }
+        });
+        tabMatch.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                activeTab[0] = "MATCH";
+                renderRef[0].run();
+            }
+        });
+        tabTable.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                activeTab[0] = "TABLE";
+                renderRef[0].run();
+            }
+        });
 
-            TextView timeTv = new TextView(this);
-            timeTv.setText(m.kickoffWibFormatted);
-            timeTv.setTextColor(0xEEF1F5F9);
-            timeTv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f);
-            row.addView(timeTv);
-
-            container.addView(row);
+        final AlertDialog dlg = showTranslucentDialog(
+                new AlertDialog.Builder(this)
+                        .setView(rootDlg)
+                        .setNegativeButton("Tutup", null)
+        );
+        try {
+            if (dlg.getWindow() != null) {
+                int w = (int) (getResources().getDisplayMetrics().widthPixels * 0.88f);
+                dlg.getWindow().setLayout(w, ViewGroup.LayoutParams.WRAP_CONTENT);
+            }
+        } catch (Exception ignored) {
         }
 
-        scroll.addView(container);
+        btnLeaguePick.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                AlertDialog.Builder lb = new AlertDialog.Builder(MainActivity.this)
+                        .setTitle("Pilih Liga")
+                        .setItems(FootballScheduleManager.STANDINGS_LEAGUE_NAMES, new DialogInterface.OnClickListener() {
+                            @Override
+                            public void onClick(DialogInterface d, int which) {
+                                selectedStandingsLeagueIdx = which;
+                                btnLeaguePick.setText(FootballScheduleManager.STANDINGS_LEAGUE_NAMES[which]);
+                                fetchAllData.run();
+                            }
+                        });
+                showTranslucentDialog(lb);
+            }
+        });
 
-        AlertDialog.Builder builder = new AlertDialog.Builder(this)
-                .setView(scroll)
-                .setPositiveButton("Filter (Live / Hasil FT / Jadwal)", new DialogInterface.OnClickListener() {
+        btnFavTeam.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                dlg.dismiss();
+                showFavoriteTeamCategoryPicker();
+            }
+        });
+
+        btnRefresh.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                fetchAllData.run();
+            }
+        });
+
+        fetchAllData.run();
+    }
+
+    private TextView createGoogleSportsTab(String label, float density) {
+        TextView tv = new TextView(this);
+        tv.setText(label);
+        tv.setTextColor(0xFF9AA0A6);
+        tv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.5f);
+        tv.setTypeface(Typeface.DEFAULT_BOLD);
+        tv.setPadding((int) (12 * density), (int) (6 * density), (int) (12 * density), (int) (6 * density));
+        tv.setFocusable(true);
+        tv.setFocusableInTouchMode(true);
+        tv.setClickable(true);
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        lp.rightMargin = (int) (6 * density);
+        tv.setLayoutParams(lp);
+        return tv;
+    }
+
+    private LinearLayout createGoogleSectionCard(float density, boolean rightGap) {
+        LinearLayout card = new LinearLayout(this);
+        card.setOrientation(LinearLayout.VERTICAL);
+        card.setPadding((int) (12 * density), (int) (10 * density), (int) (12 * density), (int) (10 * density));
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
+                rightGap ? 0 : ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT, rightGap ? 1f : 0f);
+        if (rightGap) lp.rightMargin = (int) (8 * density);
+        card.setLayoutParams(lp);
+        GradientDrawable bg = new GradientDrawable();
+        bg.setCornerRadius(14f * density);
+        bg.setColor(0xFF222327);
+        bg.setStroke((int) (1f * density), 0x22FFFFFF);
+        card.setBackground(bg);
+        return card;
+    }
+
+    private LinearLayout buildGoogleMatchCard(FootballScheduleManager.FootballMatch m, float density) {
+        LinearLayout card = new LinearLayout(this);
+        card.setOrientation(LinearLayout.HORIZONTAL);
+        card.setGravity(Gravity.CENTER_VERTICAL);
+        card.setPadding((int) (12 * density), (int) (10 * density), (int) (12 * density), (int) (10 * density));
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        lp.bottomMargin = (int) (8 * density);
+        card.setLayoutParams(lp);
+
+        GradientDrawable bg = new GradientDrawable();
+        bg.setCornerRadius(14f * density);
+        bg.setColor(0xFF242529);
+        bg.setStroke((int) (1f * density), 0x22FFFFFF);
+        card.setBackground(bg);
+
+        // Kiri: 2 Baris Tim + Logo + Skor
+        LinearLayout leftCol = new LinearLayout(this);
+        leftCol.setOrientation(LinearLayout.VERTICAL);
+        leftCol.setLayoutParams(new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+
+        int hScoreNum = -1, aScoreNum = -1;
+        try {
+            hScoreNum = Integer.parseInt(m.homeScore.trim());
+            aScoreNum = Integer.parseInt(m.awayScore.trim());
+        } catch (Exception ignored) {
+        }
+        boolean homeWon = hScoreNum > aScoreNum && hScoreNum >= 0;
+        boolean awayWon = aScoreNum > hScoreNum && aScoreNum >= 0;
+
+        leftCol.addView(buildGoogleTeamScoreRow(m.homeTeam, m.homeLogoUrl, m.homeScore, homeWon, density));
+        if (m.awayTeam != null && !m.awayTeam.trim().isEmpty()) {
+            View row2 = buildGoogleTeamScoreRow(m.awayTeam, m.awayLogoUrl, m.awayScore, awayWon, density);
+            LinearLayout.LayoutParams r2Lp = new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+            r2Lp.topMargin = (int) (6 * density);
+            row2.setLayoutParams(r2Lp);
+            leftCol.addView(row2);
+        }
+        card.addView(leftCol);
+
+        // Divider vertikal tipis
+        View divider = new View(this);
+        LinearLayout.LayoutParams dLp = new LinearLayout.LayoutParams(
+                (int) (1 * density), (int) (46 * density));
+        dLp.leftMargin = (int) (12 * density);
+        dLp.rightMargin = (int) (12 * density);
+        divider.setLayoutParams(dLp);
+        divider.setBackgroundColor(0x33FFFFFF);
+        card.addView(divider);
+
+        // Kanan: Status (FT / LIVE / Jam) + Tanggal + Pill Liga/Highlights
+        LinearLayout rightCol = new LinearLayout(this);
+        rightCol.setOrientation(LinearLayout.VERTICAL);
+        rightCol.setGravity(Gravity.CENTER);
+        rightCol.setLayoutParams(new LinearLayout.LayoutParams((int) (110 * density), ViewGroup.LayoutParams.WRAP_CONTENT));
+
+        TextView stTv = new TextView(this);
+        stTv.setText("RESULT".equalsIgnoreCase(m.matchCategory) ? "FT" : m.statusBadge);
+        stTv.setTextColor("LIVE".equalsIgnoreCase(m.matchCategory) ? 0xFFF87171 : 0xFFE8EAED);
+        stTv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.5f);
+        stTv.setTypeface(Typeface.DEFAULT_BOLD);
+        stTv.setGravity(Gravity.CENTER);
+        rightCol.addView(stTv);
+
+        TextView dtTv = new TextView(this);
+        dtTv.setText(m.kickoffWibFormatted);
+        dtTv.setTextColor(0xFF9AA0A6);
+        dtTv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 9.5f);
+        dtTv.setGravity(Gravity.CENTER);
+        dtTv.setSingleLine(true);
+        dtTv.setEllipsize(TextUtils.TruncateAt.END);
+        dtTv.setPadding(0, (int) (2 * density), 0, (int) (4 * density));
+        rightCol.addView(dtTv);
+
+        TextView hlBadge = new TextView(this);
+        hlBadge.setText(m.leagueName);
+        hlBadge.setTextColor(0xFF8AB4F8);
+        hlBadge.setTextSize(TypedValue.COMPLEX_UNIT_SP, 8.5f);
+        hlBadge.setGravity(Gravity.CENTER);
+        hlBadge.setSingleLine(true);
+        hlBadge.setEllipsize(TextUtils.TruncateAt.END);
+        hlBadge.setPadding((int) (8 * density), (int) (3 * density), (int) (8 * density), (int) (3 * density));
+        GradientDrawable hlBg = new GradientDrawable();
+        hlBg.setCornerRadius(6f * density);
+        hlBg.setColor(0x288AB4F8);
+        hlBadge.setBackground(hlBg);
+        rightCol.addView(hlBadge);
+
+        card.addView(rightCol);
+        return card;
+    }
+
+    private LinearLayout buildGoogleTeamScoreRow(String team, String logoUrl, String score, boolean isWinner, float density) {
+        LinearLayout row = new LinearLayout(this);
+        row.setOrientation(LinearLayout.HORIZONTAL);
+        row.setGravity(Gravity.CENTER_VERTICAL);
+
+        ImageView logo = new ImageView(this);
+        LinearLayout.LayoutParams lLp = new LinearLayout.LayoutParams((int) (22 * density), (int) (22 * density));
+        lLp.rightMargin = (int) (10 * density);
+        logo.setLayoutParams(lLp);
+        loadClubLogoIntoView(logoUrl, logo);
+        row.addView(logo);
+
+        TextView nameTv = new TextView(this);
+        nameTv.setText(team);
+        nameTv.setTextColor(isWinner ? 0xFFFFFFFF : 0xFFBDC1C6);
+        nameTv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f);
+        if (isWinner) nameTv.setTypeface(Typeface.DEFAULT_BOLD);
+        nameTv.setSingleLine(true);
+        nameTv.setEllipsize(TextUtils.TruncateAt.END);
+        nameTv.setLayoutParams(new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        row.addView(nameTv);
+
+        TextView scoreTv = new TextView(this);
+        scoreTv.setText((score == null || score.isEmpty()) ? "-" : score);
+        scoreTv.setTextColor(isWinner ? 0xFFFFFFFF : 0xFFBDC1C6);
+        scoreTv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f);
+        scoreTv.setTypeface(Typeface.DEFAULT_BOLD);
+        scoreTv.setPadding((int) (8 * density), 0, (int) (4 * density), 0);
+        row.addView(scoreTv);
+
+        TextView winArrow = new TextView(this);
+        winArrow.setText(isWinner ? "<" : " ");
+        winArrow.setTextColor(0xFFFFFFFF);
+        winArrow.setTextSize(TypedValue.COMPLEX_UNIT_SP, 10f);
+        winArrow.setTypeface(Typeface.DEFAULT_BOLD);
+        row.addView(winArrow);
+
+        return row;
+    }
+
+    private LinearLayout buildGoogleMiniTableRow(FootballScheduleManager.StandingRow r, float density) {
+        LinearLayout row = new LinearLayout(this);
+        row.setOrientation(LinearLayout.HORIZONTAL);
+        row.setGravity(Gravity.CENTER_VERTICAL);
+        row.setPadding(0, (int) (4 * density), 0, (int) (4 * density));
+
+        TextView rk = new TextView(this);
+        rk.setText(String.valueOf(r.rank));
+        rk.setTextColor(0xFFE8EAED);
+        rk.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f);
+        rk.setLayoutParams(new LinearLayout.LayoutParams((int) (18 * density), ViewGroup.LayoutParams.WRAP_CONTENT));
+        row.addView(rk);
+
+        ImageView logo = new ImageView(this);
+        LinearLayout.LayoutParams lLp = new LinearLayout.LayoutParams((int) (16 * density), (int) (16 * density));
+        lLp.rightMargin = (int) (6 * density);
+        logo.setLayoutParams(lLp);
+        loadClubLogoIntoView(r.logoUrl, logo);
+        row.addView(logo);
+
+        TextView nm = new TextView(this);
+        nm.setText(r.teamName);
+        nm.setTextColor(0xFFE8EAED);
+        nm.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f);
+        nm.setSingleLine(true);
+        nm.setEllipsize(TextUtils.TruncateAt.END);
+        nm.setLayoutParams(new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        row.addView(nm);
+
+        TextView pts = new TextView(this);
+        pts.setText(r.points + " pts.");
+        pts.setTextColor(0xFFE8EAED);
+        pts.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f);
+        pts.setTypeface(Typeface.DEFAULT_BOLD);
+        row.addView(pts);
+
+        return row;
+    }
+
+    private LinearLayout buildGooglePredictionRow(String team, String logoUrl, String pct, float density) {
+        LinearLayout row = new LinearLayout(this);
+        row.setOrientation(LinearLayout.HORIZONTAL);
+        row.setGravity(Gravity.CENTER_VERTICAL);
+        row.setPadding(0, (int) (3 * density), 0, (int) (3 * density));
+
+        ImageView logo = new ImageView(this);
+        LinearLayout.LayoutParams lLp = new LinearLayout.LayoutParams((int) (16 * density), (int) (16 * density));
+        lLp.rightMargin = (int) (6 * density);
+        logo.setLayoutParams(lLp);
+        loadClubLogoIntoView(logoUrl, logo);
+        row.addView(logo);
+
+        TextView nm = new TextView(this);
+        nm.setText(team);
+        nm.setTextColor(0xFFE8EAED);
+        nm.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f);
+        nm.setSingleLine(true);
+        nm.setEllipsize(TextUtils.TruncateAt.END);
+        nm.setLayoutParams(new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        row.addView(nm);
+
+        TextView pTv = new TextView(this);
+        pTv.setText(pct);
+        pTv.setTextColor(0xFFE8EAED);
+        pTv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f);
+        row.addView(pTv);
+
+        return row;
+    }
+
+    private void showFavoriteTeamCategoryPicker() {
+        String[] opts = new String[]{
+                "1. Pilih Tim Favorit Eropa (" + config.favoriteEuroTeam + ")",
+                "2. Pilih Tim Favorit Liga 1 Indonesia (" + config.favoriteIndoTeam + ")"
+        };
+        AlertDialog.Builder b = new AlertDialog.Builder(this)
+                .setTitle("Atur Tim Favorit")
+                .setItems(opts, new DialogInterface.OnClickListener() {
                     @Override
                     public void onClick(DialogInterface dialog, int which) {
-                        showFootballCategoryFilterDialog();
+                        if (which == 0) {
+                            showFavoriteEuroTeamPicker();
+                        } else {
+                            showFavoriteIndoTeamPicker();
+                        }
                     }
-                })
-                .setNeutralButton("Refresh LiveScore.mobi", new DialogInterface.OnClickListener() {
+                });
+        showTranslucentDialog(b);
+    }
+
+    private TextView createGlassPillButton(String text, int accentColor, float density) {
+        final TextView btn = new TextView(this);
+        btn.setText(text);
+        btn.setTextColor(0xFFFFFFFF);
+        btn.setTextSize(TypedValue.COMPLEX_UNIT_SP, 10.5f);
+        btn.setTypeface(Typeface.DEFAULT_BOLD);
+        btn.setPadding((int) (10 * density), (int) (5 * density), (int) (10 * density), (int) (5 * density));
+        btn.setFocusable(true);
+        btn.setFocusableInTouchMode(true);
+        btn.setClickable(true);
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        lp.leftMargin = (int) (6 * density);
+        btn.setLayoutParams(lp);
+
+        final GradientDrawable nb = new GradientDrawable();
+        nb.setCornerRadius(999f);
+        nb.setColor(0x441E293B);
+        nb.setStroke((int) (1.2f * density), accentColor);
+
+        final GradientDrawable fb = new GradientDrawable();
+        fb.setCornerRadius(999f);
+        fb.setColor(0xAA0284C7);
+        fb.setStroke((int) (2.2f * density), 0xFFFDE047);
+
+        btn.setBackground(nb);
+        btn.setOnFocusChangeListener(new View.OnFocusChangeListener() {
+            @Override
+            public void onFocusChange(View v, boolean hasFocus) {
+                v.setBackground(hasFocus ? fb : nb);
+            }
+        });
+        return btn;
+    }
+
+    private LinearLayout createGlassDashboardColumn(float density, boolean rightGap) {
+        LinearLayout col = new LinearLayout(this);
+        col.setOrientation(LinearLayout.VERTICAL);
+        col.setPadding((int) (8 * density), (int) (8 * density), (int) (8 * density), (int) (8 * density));
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
+                0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
+        if (rightGap) lp.rightMargin = (int) (6 * density);
+        col.setLayoutParams(lp);
+
+        GradientDrawable bg = new GradientDrawable();
+        bg.setCornerRadius(10f * density);
+        bg.setColor(0x4D0B132B);
+        bg.setStroke((int) (1f * density), 0x33FFFFFF);
+        col.setBackground(bg);
+        return col;
+    }
+
+    private void addDashColHeader(LinearLayout col, String title, String subRight, int subColor, float density) {
+        LinearLayout row = new LinearLayout(this);
+        row.setOrientation(LinearLayout.HORIZONTAL);
+        row.setGravity(Gravity.CENTER_VERTICAL);
+        TextView tvL = new TextView(this);
+        tvL.setText(title);
+        tvL.setTextColor(0xFFFFFFFF);
+        tvL.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.5f);
+        tvL.setTypeface(Typeface.DEFAULT_BOLD);
+        tvL.setLayoutParams(new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        tvL.setSingleLine(true);
+        tvL.setEllipsize(TextUtils.TruncateAt.END);
+        row.addView(tvL);
+        col.addView(row);
+
+        if (subRight != null && !subRight.isEmpty()) {
+            TextView tvSub = new TextView(this);
+            tvSub.setText(subRight);
+            tvSub.setTextColor(subColor);
+            tvSub.setTextSize(TypedValue.COMPLEX_UNIT_SP, 9.5f);
+            tvSub.setPadding(0, (int) (1 * density), 0, (int) (4 * density));
+            col.addView(tvSub);
+        }
+    }
+
+    private void addDashSectionTag(LinearLayout col, String label, float density) {
+        TextView tv = new TextView(this);
+        tv.setText(label);
+        tv.setTextColor(0xFF34D399);
+        tv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 9.5f);
+        tv.setTypeface(Typeface.DEFAULT_BOLD);
+        tv.setPadding(0, (int) (6 * density), 0, (int) (2 * density));
+        col.addView(tv);
+    }
+
+    private void addStandingCell(LinearLayout parent, String text, float weight, int color, boolean bold, int gravity) {
+        TextView tv = new TextView(this);
+        tv.setLayoutParams(new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, weight));
+        tv.setText(text);
+        tv.setTextColor(color);
+        tv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f);
+        tv.setGravity(gravity);
+        tv.setSingleLine(true);
+        if (bold) tv.setTypeface(Typeface.DEFAULT_BOLD);
+        parent.addView(tv);
+    }
+
+    private void addDashSubNote(LinearLayout col, String text, int color, float density) {
+        TextView tv = new TextView(this);
+        tv.setText(text);
+        tv.setTextColor(color);
+        tv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 9.5f);
+        tv.setPadding(0, (int) (2 * density), 0, (int) (2 * density));
+        col.addView(tv);
+    }
+
+    private void addDashMatchBlock(LinearLayout col, String league, String headline, String timeStr, float density) {
+        if (league != null && !league.isEmpty()) {
+            TextView lg = new TextView(this);
+            lg.setText(league);
+            lg.setTextColor(0xFF94A3B8);
+            lg.setTextSize(TypedValue.COMPLEX_UNIT_SP, 8.5f);
+            lg.setSingleLine(true);
+            lg.setEllipsize(TextUtils.TruncateAt.END);
+            col.addView(lg);
+        }
+        TextView hl = new TextView(this);
+        hl.setText(headline);
+        hl.setTextColor(0xFFFFFFFF);
+        hl.setTextSize(TypedValue.COMPLEX_UNIT_SP, 10f);
+        hl.setTypeface(Typeface.DEFAULT_BOLD);
+        hl.setSingleLine(true);
+        hl.setEllipsize(TextUtils.TruncateAt.END);
+        col.addView(hl);
+
+        TextView tm = new TextView(this);
+        tm.setText(timeStr);
+        tm.setTextColor(0xFF94A3B8);
+        tm.setTextSize(TypedValue.COMPLEX_UNIT_SP, 8.5f);
+        tm.setPadding(0, 0, 0, (int) (4 * density));
+        tm.setSingleLine(true);
+        tm.setEllipsize(TextUtils.TruncateAt.END);
+        col.addView(tm);
+    }
+
+    private void addDashResultRow(LinearLayout col, String league, String headline, String timeStr, float density) {
+        if (league != null && !league.isEmpty()) {
+            TextView lg = new TextView(this);
+            lg.setText(league);
+            lg.setTextColor(0xFF94A3B8);
+            lg.setTextSize(TypedValue.COMPLEX_UNIT_SP, 8f);
+            lg.setSingleLine(true);
+            col.addView(lg);
+        }
+        LinearLayout row = new LinearLayout(this);
+        row.setOrientation(LinearLayout.HORIZONTAL);
+        row.setPadding(0, 0, 0, (int) (3 * density));
+
+        TextView hl = new TextView(this);
+        hl.setText(headline);
+        hl.setTextColor(0xFFE2E8F0);
+        hl.setTextSize(TypedValue.COMPLEX_UNIT_SP, 9.5f);
+        hl.setSingleLine(true);
+        hl.setEllipsize(TextUtils.TruncateAt.END);
+        hl.setLayoutParams(new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        row.addView(hl);
+
+        TextView tm = new TextView(this);
+        tm.setText(timeStr.replace(" WIB", ""));
+        tm.setTextColor(0xFF94A3B8);
+        tm.setTextSize(TypedValue.COMPLEX_UNIT_SP, 8.5f);
+        tm.setSingleLine(true);
+        row.addView(tm);
+
+        col.addView(row);
+    }
+
+    private void addDashTableHeader(LinearLayout col, String c1, String c2, String c3, float density) {
+        LinearLayout row = new LinearLayout(this);
+        row.setOrientation(LinearLayout.HORIZONTAL);
+        row.setPadding(0, (int) (2 * density), 0, (int) (2 * density));
+
+        TextView t1 = new TextView(this);
+        t1.setText(c1);
+        t1.setTextColor(0xFF94A3B8);
+        t1.setTextSize(TypedValue.COMPLEX_UNIT_SP, 9f);
+        t1.setLayoutParams(new LinearLayout.LayoutParams((int) (22 * density), ViewGroup.LayoutParams.WRAP_CONTENT));
+        row.addView(t1);
+
+        TextView t2 = new TextView(this);
+        t2.setText(c2);
+        t2.setTextColor(0xFF94A3B8);
+        t2.setTextSize(TypedValue.COMPLEX_UNIT_SP, 9f);
+        t2.setLayoutParams(new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        row.addView(t2);
+
+        TextView t3 = new TextView(this);
+        t3.setText(c3);
+        t3.setTextColor(0xFF94A3B8);
+        t3.setTextSize(TypedValue.COMPLEX_UNIT_SP, 9f);
+        t3.setGravity(Gravity.RIGHT);
+        row.addView(t3);
+
+        col.addView(row);
+    }
+
+    private void addDashTableRow(LinearLayout col, String rk, String name, String pts, boolean highlight, float density) {
+        LinearLayout row = new LinearLayout(this);
+        row.setOrientation(LinearLayout.HORIZONTAL);
+        row.setPadding((int) (3 * density), (int) (2 * density), (int) (3 * density), (int) (2 * density));
+        if (highlight) {
+            GradientDrawable hl = new GradientDrawable();
+            hl.setCornerRadius(5f * density);
+            hl.setColor(0x5510B981);
+            row.setBackground(hl);
+        }
+
+        TextView t1 = new TextView(this);
+        t1.setText(rk);
+        t1.setTextColor(highlight ? 0xFF6EE7B7 : 0xFFCBD5E1);
+        t1.setTextSize(TypedValue.COMPLEX_UNIT_SP, 9.5f);
+        t1.setLayoutParams(new LinearLayout.LayoutParams((int) (22 * density), ViewGroup.LayoutParams.WRAP_CONTENT));
+        row.addView(t1);
+
+        TextView t2 = new TextView(this);
+        t2.setText(name);
+        t2.setTextColor(highlight ? 0xFF6EE7B7 : 0xFFFFFFFF);
+        t2.setTextSize(TypedValue.COMPLEX_UNIT_SP, 9.5f);
+        if (highlight) t2.setTypeface(Typeface.DEFAULT_BOLD);
+        t2.setSingleLine(true);
+        t2.setEllipsize(TextUtils.TruncateAt.END);
+        t2.setLayoutParams(new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        row.addView(t2);
+
+        TextView t3 = new TextView(this);
+        t3.setText(pts);
+        t3.setTextColor(highlight ? 0xFF6EE7B7 : 0xFFE2E8F0);
+        t3.setTextSize(TypedValue.COMPLEX_UNIT_SP, 9.5f);
+        t3.setTypeface(Typeface.DEFAULT_BOLD);
+        t3.setGravity(Gravity.RIGHT);
+        row.addView(t3);
+
+        col.addView(row);
+    }
+
+    private String getLeagueLabelBySlug(String slug) {
+        for (int i = 0; i < FootballScheduleManager.STANDINGS_LEAGUE_SLUGS.length; i++) {
+            if (FootballScheduleManager.STANDINGS_LEAGUE_SLUGS[i].equals(slug)) {
+                return FootballScheduleManager.STANDINGS_LEAGUE_NAMES[i];
+            }
+        }
+        return "Premier League";
+    }
+
+    private void showFavoriteEuroTeamPicker() {
+        AlertDialog.Builder b = new AlertDialog.Builder(this)
+                .setTitle("Pilih Tim Favorit Eropa")
+                .setItems(FootballScheduleManager.FAV_EURO_TEAMS, new DialogInterface.OnClickListener() {
                     @Override
                     public void onClick(DialogInterface dialog, int which) {
-                        syncFootballMatchesAsync(true);
+                        config.favoriteEuroTeam = FootballScheduleManager.FAV_EURO_TEAMS[which];
+                        config.favoriteEuroLeagueSlug = FootballScheduleManager.FAV_EURO_SLUGS[which];
+                        Config.saveUserStringPref(MainActivity.this, "pref_fav_euro_team", config.favoriteEuroTeam);
+                        Config.saveUserStringPref(MainActivity.this, "pref_fav_euro_league", config.favoriteEuroLeagueSlug);
+                        showFootballScheduleDialog(false);
                     }
-                })
-                .setNegativeButton("Tutup", null);
-        showTranslucentDialog(builder);
+                });
+        showTranslucentDialog(b);
+    }
+
+    private void showFavoriteIndoTeamPicker() {
+        AlertDialog.Builder b = new AlertDialog.Builder(this)
+                .setTitle("Pilih Tim Favorit Liga 1 Indonesia")
+                .setItems(FootballScheduleManager.FAV_INDO_TEAMS, new DialogInterface.OnClickListener() {
+                    @Override
+                    public void onClick(DialogInterface dialog, int which) {
+                        config.favoriteIndoTeam = FootballScheduleManager.FAV_INDO_TEAMS[which];
+                        Config.saveUserStringPref(MainActivity.this, "pref_fav_indo_team", config.favoriteIndoTeam);
+                        showFootballScheduleDialog(false);
+                    }
+                });
+        showTranslucentDialog(b);
     }
 
     private void showFootballCategoryFilterDialog() {
         final String[] names = new String[]{
-                "Semua Pertandingan (Live + Hasil FT + Jadwal)",
+                "Semua Kompetisi ESPN (Bola & MotoGP)",
                 "Hanya Pertandingan Sedang Berlangsung (LIVE)",
-                "Hanya Hasil Pertandingan Selesai (FT)",
-                "Hanya Jadwal Pertandingan Mendatang (Fixtures)"
+                "5 Liga Top Eropa (EPL, LaLiga, Serie A, Bundesliga, Ligue 1)",
+                "Liga Utama Indonesia (BRI Liga 1)",
+                "Kompetisi Asia (AFC Champions League)",
+                "Liga Champions (UEFA Champions League)",
+                "Liga UEFA (UEFA Europa League)",
+                "MotoGP"
         };
         final String[] slugs = new String[]{
                 FootballScheduleManager.FILTER_ALL,
                 FootballScheduleManager.FILTER_LIVE,
-                FootballScheduleManager.FILTER_RESULT,
-                FootballScheduleManager.FILTER_UPCOMING
+                FootballScheduleManager.FILTER_TOP5,
+                FootballScheduleManager.FILTER_INDONESIA,
+                FootballScheduleManager.FILTER_ASIA,
+                FootballScheduleManager.FILTER_UCL,
+                FootballScheduleManager.FILTER_UEFA,
+                FootballScheduleManager.FILTER_MOTOGP
         };
 
         AlertDialog.Builder builder = new AlertDialog.Builder(this)
-                .setTitle("Filter Tampilan LiveScore.mobi")
+                .setTitle("Filter Jadwal ESPN")
                 .setItems(names, new DialogInterface.OnClickListener() {
                     @Override
                     public void onClick(DialogInterface dialog, int which) {
@@ -3300,85 +4499,472 @@ public final class MainActivity extends Activity implements AppAdapter.OnAppInte
                         Config.saveUserStringPref(MainActivity.this, "pref_football_filter", config.footballFilterSlug);
                         footballManager.setFilterSlug(config.footballFilterSlug);
                         rotateFootballMatchCard();
-                        showFootballScheduleDialog();
+                        showFootballScheduleDialog(false);
                     }
                 });
         showTranslucentDialog(builder);
     }
 
     // =========================================================================
-    // 9. PENGATURAN LAUNCHER LENGKAP (SETTINGS TRANSPARAN)
+    // 9. PENGATURAN & ADDON TERPADU DENGAN ICON + ANIMASI CURSOR REMOTE
     // =========================================================================
 
-    private void showLauncherSettingsDialog() {
-        final String[] items = new String[]{
-                "1. Edit Running Text / Teks Berjalan (" + (config.showRunningText ? "AKTIF" : "SEMBUNYI") + ")",
-                "2. Pengaturan Screen Saver (" + (config.screensaverEnabled ? ("AKTIF - " + (config.screensaverTimeoutSec / 60) + " mnt") : "MATI") + ")",
-                "3. Jalankan Crb Launcher Saat TV Power On: " + (config.autoStartOnPowerOn ? "AKTIF (ON)" : "NONAKTIF (OFF)"),
-                "4. Pilih / Kelola Aplikasi Favorit di Menu Kiri (" + config.favoriteApps.size() + " App)",
-                "5. Ubah Background & Rolling Background (" + (config.rollingBackgroundEnabled ? "Rolling ON" : "Rolling OFF") + ")",
-                "6. Pengaturan Suara Adzan Muadzin (" + (config.enableAdzanSound ? "AKTIF" : "NONAKTIF") + ") & Tes Adzan",
-                "7. Cuaca Kelurahan Karya Mulya, Kota Cirebon (" + (config.showWeatherKaryaMulya ? "TAMPIL" : "SEMBUNYI") + ")",
-                "8. Jumlah Kolom Menu Favorit Kiri: " + config.columns + " Kolom (Klik untuk Ubah 1 / 2)",
-                "9. Statistik RAM & Storage di Layar Utama: " + (config.showStats ? "AKTIF" : "NONAKTIF"),
-                "10. Jadikan Crb Launcher sebagai Default Home TV / Pengaturan Android"
-        };
+    private static final class IconMenuItem {
+        final String iconTag;
+        final int iconColor;
+        final String title;
+        final String subtitle;
 
-        AlertDialog.Builder builder = new AlertDialog.Builder(this)
-                .setTitle("Pengaturan Crb Launcher (com.crb.tv)")
-                .setItems(items, new DialogInterface.OnClickListener() {
+        IconMenuItem(String iconTag, int iconColor, String title, String subtitle) {
+            this.iconTag = iconTag;
+            this.iconColor = iconColor;
+            this.title = title;
+            this.subtitle = subtitle;
+        }
+    }
+
+    private interface OnIconMenuClickListener {
+        void onItemClick(int index, AlertDialog dialog);
+    }
+
+    private Bitmap createMenuBadgeIconBitmap(String tag, int accentColor, int sizePx) {
+        Bitmap bmp = Bitmap.createBitmap(sizePx, sizePx, Bitmap.Config.ARGB_8888);
+        Canvas canvas = new Canvas(bmp);
+        Paint bgPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+        bgPaint.setColor((accentColor & 0x00FFFFFF) | 0x44000000);
+        float r = sizePx * 0.28f;
+        canvas.drawRoundRect(2f, 2f, sizePx - 2f, sizePx - 2f, r, r, bgPaint);
+
+        Paint rimPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+        rimPaint.setStyle(Paint.Style.STROKE);
+        rimPaint.setStrokeWidth(Math.max(2f, sizePx * 0.06f));
+        rimPaint.setColor(accentColor);
+        canvas.drawRoundRect(2f, 2f, sizePx - 2f, sizePx - 2f, r, r, rimPaint);
+
+        Paint textPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+        textPaint.setColor(0xFFFFFFFF);
+        textPaint.setTypeface(Typeface.DEFAULT_BOLD);
+        textPaint.setTextAlign(Paint.Align.CENTER);
+        textPaint.setTextSize(tag.length() <= 2 ? sizePx * 0.42f : sizePx * 0.30f);
+        Paint.FontMetrics fm = textPaint.getFontMetrics();
+        float cy = (sizePx - fm.bottom - fm.top) / 2f;
+        canvas.drawText(tag, sizePx / 2f, cy, textPaint);
+        return bmp;
+    }
+
+    private void showIconMenuDialog(String title, final List<IconMenuItem> items, final OnIconMenuClickListener onClick) {
+        final float density = getResources().getDisplayMetrics().density;
+        ScrollView scroll = new ScrollView(this);
+        scroll.setBackgroundColor(Color.TRANSPARENT);
+
+        LinearLayout listBox = new LinearLayout(this);
+        listBox.setOrientation(LinearLayout.VERTICAL);
+        listBox.setPadding((int) (14 * density), (int) (10 * density), (int) (14 * density), (int) (10 * density));
+        listBox.setBackgroundColor(Color.TRANSPARENT);
+        scroll.addView(listBox);
+
+        final AlertDialog dialog = showTranslucentDialog(
+                new AlertDialog.Builder(this)
+                        .setTitle(title)
+                        .setView(scroll)
+                        .setNegativeButton("Tutup", null)
+        );
+
+        int iconPx = (int) (36 * density);
+        for (int i = 0; i < items.size(); i++) {
+            final int index = i;
+            final IconMenuItem item = items.get(i);
+
+            final LinearLayout row = new LinearLayout(this);
+            row.setOrientation(LinearLayout.HORIZONTAL);
+            row.setGravity(Gravity.CENTER_VERTICAL);
+            row.setPadding((int) (10 * density), (int) (8 * density), (int) (10 * density), (int) (8 * density));
+            row.setFocusable(true);
+            row.setFocusableInTouchMode(true);
+            row.setClickable(true);
+
+            LinearLayout.LayoutParams rLp = new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+            rLp.bottomMargin = (int) (6 * density);
+            row.setLayoutParams(rLp);
+
+            final GradientDrawable normalBg = new GradientDrawable();
+            normalBg.setCornerRadius(12f * density);
+            normalBg.setColor(0x361E293B);
+            normalBg.setStroke((int) (1f * density), 0x44FFFFFF);
+
+            final GradientDrawable focusedBg = new GradientDrawable();
+            focusedBg.setCornerRadius(12f * density);
+            focusedBg.setColor(0x990284C7);
+            focusedBg.setStroke((int) (2.4f * density), 0xFFFDE047);
+
+            row.setBackground(normalBg);
+
+            ImageView iv = new ImageView(this);
+            LinearLayout.LayoutParams iLp = new LinearLayout.LayoutParams(iconPx, iconPx);
+            iLp.rightMargin = (int) (12 * density);
+            iv.setLayoutParams(iLp);
+            iv.setImageBitmap(createMenuBadgeIconBitmap(item.iconTag, item.iconColor, iconPx));
+            row.addView(iv);
+
+            LinearLayout textCol = new LinearLayout(this);
+            textCol.setOrientation(LinearLayout.VERTICAL);
+            textCol.setLayoutParams(new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+
+            TextView tvTitle = new TextView(this);
+            tvTitle.setText(item.title);
+            tvTitle.setTextColor(0xFFFFFFFF);
+            tvTitle.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13.5f);
+            tvTitle.setTypeface(Typeface.DEFAULT_BOLD);
+            tvTitle.setShadowLayer(3f, 0f, 1f, 0xEE000000);
+            textCol.addView(tvTitle);
+
+            if (item.subtitle != null && !item.subtitle.isEmpty()) {
+                TextView tvSub = new TextView(this);
+                tvSub.setText(item.subtitle);
+                tvSub.setTextColor(0xFFBAE6FD);
+                tvSub.setTextSize(TypedValue.COMPLEX_UNIT_SP, 10.5f);
+                tvSub.setShadowLayer(2f, 0f, 1f, 0xEE000000);
+                textCol.addView(tvSub);
+            }
+            row.addView(textCol);
+
+            final TextView arrow = new TextView(this);
+            arrow.setText(">");
+            arrow.setTextColor(0xFFFDE047);
+            arrow.setTextSize(TypedValue.COMPLEX_UNIT_SP, 15f);
+            arrow.setTypeface(Typeface.DEFAULT_BOLD);
+            arrow.setVisibility(View.INVISIBLE);
+            row.addView(arrow);
+
+            row.setOnFocusChangeListener(new View.OnFocusChangeListener() {
+                @Override
+                public void onFocusChange(View v, boolean hasFocus) {
+                    row.setBackground(hasFocus ? focusedBg : normalBg);
+                    arrow.setVisibility(hasFocus ? View.VISIBLE : View.INVISIBLE);
+                    row.animate().cancel();
+                    row.animate()
+                            .scaleX(hasFocus ? 1.03f : 1.0f)
+                            .scaleY(hasFocus ? 1.03f : 1.0f)
+                            .setDuration(150L)
+                            .start();
+                }
+            });
+
+            row.setOnClickListener(new View.OnClickListener() {
+                @Override
+                public void onClick(View v) {
+                    dialog.dismiss();
+                    onClick.onItemClick(index, dialog);
+                }
+            });
+
+            listBox.addView(row);
+            if (i == 0) {
+                row.post(new Runnable() {
                     @Override
-                    public void onClick(DialogInterface dialog, int which) {
-                        switch (which) {
-                            case 0:
-                                showEditRunningTextDialog();
-                                break;
-                            case 1:
-                                showScreensaverSettingsDialog();
-                                break;
-                            case 2:
-                                config.autoStartOnPowerOn = !config.autoStartOnPowerOn;
-                                Config.saveUserPref(MainActivity.this, "pref_auto_start_power_on", config.autoStartOnPowerOn);
-                                Toast.makeText(
-                                        MainActivity.this,
-                                        "Auto-Start saat Power On: " + (config.autoStartOnPowerOn ? "AKTIF" : "NONAKTIF"),
-                                        Toast.LENGTH_SHORT
-                                ).show();
-                                showLauncherSettingsDialog();
-                                break;
-                            case 3:
-                                showManageFavoritesDialog();
-                                break;
-                            case 4:
-                                showBackgroundPickerDialog();
-                                break;
-                            case 5:
-                                showAdzanAndLocationSettingsDialog();
-                                break;
-                            case 6:
-                                showKaryaMulyaWeatherDialog();
-                                break;
-                            case 7:
-                                config.columns = (config.columns == 1) ? 2 : 1;
-                                Config.saveUserIntPref(MainActivity.this, "pref_columns_left", config.columns);
-                                gridLayoutManager.setSpanCount(config.columns);
-                                setupSidebarLayoutAndStyle();
-                                appAdapter.notifyDataSetChanged();
-                                break;
-                            case 8:
-                                config.showStats = !config.showStats;
-                                Config.saveUserPref(MainActivity.this, "pref_show_stats", config.showStats);
-                                statsText.setVisibility(config.showStats ? View.VISIBLE : View.GONE);
-                                if (config.showStats) updateSystemStats();
-                                break;
-                            case 9:
-                                openHomeOrAndroidSettings();
-                                break;
-                        }
+                    public void run() {
+                        row.requestFocus();
                     }
-                })
-                .setNegativeButton("Tutup", null);
-        showTranslucentDialog(builder);
+                });
+            }
+        }
+    }
+
+    private void showLauncherSettingsDialog() {
+        List<IconMenuItem> items = new ArrayList<>();
+        items.add(new IconMenuItem("ADD", 0xFF38BDF8,
+                "Addon Launcher (Bola ESPN, Sholat/Adzan, Cuaca, Teks, Screen Saver)",
+                "Kelola & buka seluruh addon Crb Launcher dalam satu tempat"));
+        items.add(new IconMenuItem("BG", 0xFFF59E0B,
+                "Background & Rolling Background",
+                (config.rollingBackgroundEnabled ? "Rolling ON (" + config.rollingBackgroundIntervalSec + " dtk)" : "Rolling OFF")
+                        + " | JPG, PNG, GIF, MP4"));
+        items.add(new IconMenuItem("FAV", 0xFFFDE047,
+                "Aplikasi Favorit & Kolom Menu Kiri",
+                config.favoriteApps.size() + " Aplikasi Favorit | " + config.columns + " Kolom"));
+        items.add(new IconMenuItem("PWR", 0xFF10B981,
+                "Jalankan Otomatis Saat TV Power On: " + (config.autoStartOnPowerOn ? "AKTIF" : "MATI"),
+                "Otomatis membuka Crb Launcher ketika TV dinyalakan"));
+        items.add(new IconMenuItem("RAM", 0xFFA855F7,
+                "Statistik RAM & Storage: " + (config.showStats ? "TAMPIL" : "SEMBUNYI"),
+                "Tampilkan info memori bebas di bawah cuaca"));
+        items.add(new IconMenuItem("TV", 0xFF60A5FA,
+                "Setting TV / Additional Setting TV",
+                "Buka pengaturan sistem TV, Display, Suara, Wi-Fi, & Default Home"));
+        items.add(new IconMenuItem("CRD", 0xFF06B6D4,
+                "Opsi ON/OFF Card Layar (Sholat, Live Score, Doa)",
+                "Sholat: " + (config.showPrayerTimes ? "ON" : "OFF")
+                        + " | Live Score: " + (config.showFootballSchedule ? "ON" : "OFF")
+                        + " | Doa Harian: " + (config.showDailyDuaCard ? "ON" : "OFF")));
+        items.add(new IconMenuItem("UPD", 0xFF34D399,
+                "Cek Update & Update Otomatis GitHub",
+                "Repo: " + config.githubRepoSlug + " | Versi " + AppUpdateManager.getCurrentVersionName(this)));
+
+        showIconMenuDialog("Pengaturan Crb Launcher (com.crb.tv)", items, new OnIconMenuClickListener() {
+            @Override
+            public void onItemClick(int which, AlertDialog d) {
+                switch (which) {
+                    case 0:
+                        showAddonsHubDialog();
+                        break;
+                    case 1:
+                        showBackgroundPickerDialog();
+                        break;
+                    case 2:
+                        showFavoritesAndColumnsDialog();
+                        break;
+                    case 3:
+                        config.autoStartOnPowerOn = !config.autoStartOnPowerOn;
+                        Config.saveUserPref(MainActivity.this, "pref_auto_start_power_on", config.autoStartOnPowerOn);
+                        Toast.makeText(MainActivity.this,
+                                "Auto-Start saat Power On: " + (config.autoStartOnPowerOn ? "AKTIF" : "NONAKTIF"),
+                                Toast.LENGTH_SHORT).show();
+                        showLauncherSettingsDialog();
+                        break;
+                    case 4:
+                        config.showStats = !config.showStats;
+                        Config.saveUserPref(MainActivity.this, "pref_show_stats", config.showStats);
+                        statsText.setVisibility(config.showStats ? View.VISIBLE : View.GONE);
+                        if (config.showStats) updateSystemStats();
+                        showLauncherSettingsDialog();
+                        break;
+                    case 5:
+                        showTvAdditionalSettingsDialog();
+                        break;
+                    case 6:
+                        showCardVisibilitySettingsDialog();
+                        break;
+                    case 7:
+                        showGithubUpdateSettingsDialog();
+                        break;
+                }
+            }
+        });
+    }
+
+    private void showCardVisibilitySettingsDialog() {
+        List<IconMenuItem> cards = new ArrayList<>();
+        cards.add(new IconMenuItem("SHL", config.showPrayerTimes ? 0xFF10B981 : 0xFF64748B,
+                "Card Jadwal Sholat: " + (config.showPrayerTimes ? "ON (TAMPIL)" : "OFF (SEMBUNYI)"),
+                "Tampilkan atau sembunyikan kartu jadwal sholat & pill hitung mundur di layar"));
+        cards.add(new IconMenuItem("LVS", config.showFootballSchedule ? 0xFF38BDF8 : 0xFF64748B,
+                "Card Live Score / Jadwal Bola: " + (config.showFootballSchedule ? "ON (TAMPIL)" : "OFF (SEMBUNYI)"),
+                "Tampilkan atau sembunyikan kartu jadwal bola & MotoGP ESPN di pojok kanan bawah"));
+        cards.add(new IconMenuItem("DOA", config.showDailyDuaCard ? 0xFF14B8A6 : 0xFF64748B,
+                "Card Doa Harian & Al-Qur'an: " + (config.showDailyDuaCard ? "ON (TAMPIL)" : "OFF (SEMBUNYI)"),
+                "Tampilkan atau sembunyikan kartu doa harian di atas kartu jadwal bola"));
+
+        showIconMenuDialog("Opsi ON/OFF Card Layar", cards, new OnIconMenuClickListener() {
+            @Override
+            public void onItemClick(int which, AlertDialog d) {
+                if (which == 0) {
+                    config.showPrayerTimes = !config.showPrayerTimes;
+                    Config.saveUserPref(MainActivity.this, "pref_show_prayer", config.showPrayerTimes);
+                    Toast.makeText(MainActivity.this,
+                            "Card Jadwal Sholat: " + (config.showPrayerTimes ? "ON" : "OFF"),
+                            Toast.LENGTH_SHORT).show();
+                } else if (which == 1) {
+                    config.showFootballSchedule = !config.showFootballSchedule;
+                    Config.saveUserPref(MainActivity.this, "pref_show_football", config.showFootballSchedule);
+                    Toast.makeText(MainActivity.this,
+                            "Card Live Score / Bola: " + (config.showFootballSchedule ? "ON" : "OFF"),
+                            Toast.LENGTH_SHORT).show();
+                } else if (which == 2) {
+                    config.showDailyDuaCard = !config.showDailyDuaCard;
+                    Config.saveUserPref(MainActivity.this, "pref_show_daily_dua", config.showDailyDuaCard);
+                    Toast.makeText(MainActivity.this,
+                            "Card Doa Harian: " + (config.showDailyDuaCard ? "ON" : "OFF"),
+                            Toast.LENGTH_SHORT).show();
+                }
+                setupSidebarLayoutAndStyle();
+                showCardVisibilitySettingsDialog();
+            }
+        });
+    }
+
+    private void showAddonsHubDialog() {
+        List<IconMenuItem> addons = new ArrayList<>();
+        addons.add(new IconMenuItem("BOL", 0xFF38BDF8,
+                "Addon Bola & MotoGP ESPN (" + (config.showFootballSchedule ? "TAMPIL" : "SEMBUNYI") + ")",
+                "Buka Matches & Table (Klasemen) atau ubah tampil/sembunyi kartu pojok kanan bawah"));
+        addons.add(new IconMenuItem("ADZ", 0xFF10B981,
+                "Addon Jadwal Sholat & Suara Adzan Cirebon (" + (config.enableAdzanSound ? "ADZAN ON" : "OFF") + ")",
+                "Berbunyi otomatis saat waktu sholat tiba termasuk saat membuka aplikasi lain"));
+        addons.add(new IconMenuItem("CUA", 0xFF0EA5E9,
+                "Addon Cuaca Karya Mulya, Kota Cirebon (" + (config.showWeatherKaryaMulya ? "TAMPIL" : "SEMBUNYI") + ")",
+                "Prakiraan suhu, kondisi langit & kelembaban real-time Karya Mulya"));
+        addons.add(new IconMenuItem("TXT", 0xFFF59E0B,
+                "Addon Running Text / Teks Berjalan (" + (config.showRunningText ? "TAMPIL" : "SEMBUNYI") + ")",
+                "Edit kalimat teks berjalan, kecepatan & info sholat/cuaca"));
+        addons.add(new IconMenuItem("SS", 0xFFA855F7,
+                "Addon Screen Saver (" + (config.screensaverEnabled ? (config.screensaverTimeoutSec / 60) + " mnt" : "MATI") + ")",
+                "Aktifkan screen saver anti burn-in atau atur waktu tunggu"));
+        addons.add(new IconMenuItem("ADG", 0xFF22C55E,
+                "Addon AdGuard Home & DNS (" + AdGuardDnsManager.DNS_PRESET_NAMES[config.dnsPresetIndex] + ")",
+                "Pantau & kontrol AdGuard Home, pilih Private DNS & tes ping DNS"));
+        addons.add(new IconMenuItem("DOA", 0xFF14B8A6,
+                "Addon Doa Sehari-hari & Lafadz Al-Qur'an (" + (config.showDailyDuaCard ? "TAMPIL" : "SEMBUNYI") + ")",
+                "Bacaan doa harian & ayat Al-Qur'an pilihan lengkap dengan teks Arab, arti & suara"));
+        addons.add(new IconMenuItem("RMT", 0xFF06B6D4,
+                "Addon Remote ADB & Infra Red (IR Blaster)",
+                "Kendalikan TV/STB via jaringan ADB Wi-Fi (port 5555) atau sensor Infra Red"));
+
+        showIconMenuDialog("Addon Crb Launcher", addons, new OnIconMenuClickListener() {
+            @Override
+            public void onItemClick(int which, AlertDialog d) {
+                switch (which) {
+                    case 0:
+                        showFootballAddonMenuDialog();
+                        break;
+                    case 1:
+                        showAdzanAndLocationSettingsDialog();
+                        break;
+                    case 2:
+                        showKaryaMulyaWeatherDialog();
+                        break;
+                    case 3:
+                        showEditRunningTextDialog();
+                        break;
+                    case 4:
+                        showScreensaverSettingsDialog();
+                        break;
+                    case 5:
+                        showAdGuardDnsAddonDialog();
+                        break;
+                    case 6:
+                        showDailyDuaDialog();
+                        break;
+                    case 7:
+                        showRemoteAdbAndIrDialog();
+                        break;
+                }
+            }
+        });
+    }
+
+    private void showFootballAddonMenuDialog() {
+        List<IconMenuItem> opts = new ArrayList<>();
+        opts.add(new IconMenuItem("TBL", 0xFF38BDF8, "Buka Matches & Table (Klasemen) ESPN", "Lihat jadwal live, logo klub, dan klasemen liga"));
+        opts.add(new IconMenuItem("VIS", 0xFF10B981,
+                "Tampilkan Kartu Bola ESPN di Layar: " + (config.showFootballSchedule ? "YA" : "TIDAK"),
+                "Tampilkan atau sembunyikan kartu bola di pojok kanan bawah"));
+        opts.add(new IconMenuItem("FLT", 0xFFF59E0B, "Filter Liga & MotoGP (" + footballManager.getFilterSlug() + ")", "Pilih 5 Liga Top Eropa, Liga 1 ID, Asia, UCL, UEFA, MotoGP"));
+
+        showIconMenuDialog("Addon Bola & MotoGP ESPN", opts, new OnIconMenuClickListener() {
+            @Override
+            public void onItemClick(int which, AlertDialog d) {
+                if (which == 0) {
+                    showFootballScheduleDialog(false);
+                } else if (which == 1) {
+                    config.showFootballSchedule = !config.showFootballSchedule;
+                    Config.saveUserPref(MainActivity.this, "pref_show_football", config.showFootballSchedule);
+                    setupSidebarLayoutAndStyle();
+                } else if (which == 2) {
+                    showFootballCategoryFilterDialog();
+                }
+            }
+        });
+    }
+
+    private void showFavoritesAndColumnsDialog() {
+        List<IconMenuItem> opts = new ArrayList<>();
+        opts.add(new IconMenuItem("APP", 0xFFFDE047, "Pilih / Centang Aplikasi Favorit", "Atur aplikasi yang muncul di menu grid kiri"));
+        opts.add(new IconMenuItem("COL", 0xFF38BDF8, "Ubah Jumlah Kolom Menu Kiri (Saat Ini: " + config.columns + " Kolom)", "Ganti antara 1 Kolom ramping atau 2 Kolom"));
+
+        showIconMenuDialog("Menu Aplikasi Favorit", opts, new OnIconMenuClickListener() {
+            @Override
+            public void onItemClick(int which, AlertDialog d) {
+                if (which == 0) {
+                    showManageFavoritesDialog();
+                } else {
+                    config.columns = (config.columns == 1) ? 2 : 1;
+                    Config.saveUserIntPref(MainActivity.this, "pref_columns_left", config.columns);
+                    gridLayoutManager.setSpanCount(config.columns);
+                    setupSidebarLayoutAndStyle();
+                    appAdapter.notifyDataSetChanged();
+                }
+            }
+        });
+    }
+
+    private void showTvAdditionalSettingsDialog() {
+        List<IconMenuItem> tvOpts = new ArrayList<>();
+        tvOpts.add(new IconMenuItem("ADD", 0xFF38BDF8, "Buka Additional Settings TV / Device Preferences", "Pintasan langsung pengaturan tambahan Android TV"));
+        tvOpts.add(new IconMenuItem("DSP", 0xFFF59E0B, "Pengaturan Layar & Tampilan TV (Display / Picture)", "Resolusi, kecerahan & orientasi layar"));
+        tvOpts.add(new IconMenuItem("SND", 0xFF10B981, "Pengaturan Suara & Audio TV (Sound)", "Output speaker TV, HDMI & volume"));
+        tvOpts.add(new IconMenuItem("WIF", 0xFF60A5FA, "Pengaturan Jaringan & Wi-Fi TV", "Hubungkan atau kelola jaringan Wi-Fi / LAN"));
+        tvOpts.add(new IconMenuItem("APK", 0xFFA855F7, "Pengaturan Aplikasi & Izin (Apps)", "Kelola aplikasi terinstal dan izin"));
+        tvOpts.add(new IconMenuItem("ACC", 0xFF34D399, "Pengaturan Aksesibilitas & Remote TV", "Layanan aksesibilitas & tombol remote"));
+        tvOpts.add(new IconMenuItem("JAM", 0xFFFDE047, "Pengaturan Tanggal & Waktu (Date & Time)", "Zona waktu WIB / sinkronisasi jam"));
+        tvOpts.add(new IconMenuItem("STR", 0xFFFB7185, "Pengaturan Penyimpanan (Storage)", "Cek ruang penyimpanan internal & USB"));
+        tvOpts.add(new IconMenuItem("HOM", 0xFF2DD4BF, "Jadikan Crb Launcher sebagai Default Home TV", "Pilih Crb Launcher sebagai peluncur utama"));
+        tvOpts.add(new IconMenuItem("SYS", 0xFF94A3B8, "Buka Pengaturan Sistem Android Lengkap", "Buka menu Settings bawaan sistem"));
+
+        showIconMenuDialog("Setting TV / Additional Setting TV", tvOpts, new OnIconMenuClickListener() {
+            @Override
+            public void onItemClick(int which, AlertDialog d) {
+                switch (which) {
+                    case 0: openTvAdditionalSettingsDirect(); break;
+                    case 1: launchSettingsAction(Settings.ACTION_DISPLAY_SETTINGS); break;
+                    case 2: launchSettingsAction(Settings.ACTION_SOUND_SETTINGS); break;
+                    case 3: openWifiSettings(); break;
+                    case 4: launchSettingsAction(Settings.ACTION_APPLICATION_SETTINGS); break;
+                    case 5: launchSettingsAction(Settings.ACTION_ACCESSIBILITY_SETTINGS); break;
+                    case 6: launchSettingsAction(Settings.ACTION_DATE_SETTINGS); break;
+                    case 7: launchSettingsAction(Settings.ACTION_INTERNAL_STORAGE_SETTINGS); break;
+                    case 8: openHomeOrAndroidSettings(); break;
+                    case 9: openAndroidSettings(); break;
+                }
+            }
+        });
+    }
+
+    private void openTvAdditionalSettingsDirect() {
+        String[][] tvIntents = new String[][]{
+                {"com.android.tv.settings", "com.android.tv.settings.MainSettings"},
+                {"com.android.tv.settings", "com.android.tv.settings.device.DevicePrefActivity"},
+                {"com.google.android.tv.settings", "com.google.android.tv.settings.MainSettings"},
+                {"com.xiaomi.mitv.settings", "com.xiaomi.mitv.settings.MainActivity"},
+                {"com.xiaomi.tv.settings", "com.xiaomi.tv.settings.MainActivity"},
+                {"com.sony.dtv.settings", "com.sony.dtv.settings.MainActivity"},
+                {"com.tcl.settings", "com.tcl.settings.MainActivity"},
+                {"com.hisense.tv.settings", "com.hisense.tv.settings.MainActivity"},
+                {"com.coocaa.settings", "com.coocaa.settings.MainActivity"},
+                {"com.skyworth.settings", "com.skyworth.settings.MainActivity"},
+                {"com.droidlogic.tv.settings", "com.droidlogic.tv.settings.MainSettings"},
+                {"com.amlogic.settings", "com.amlogic.settings.MainActivity"},
+                {"com.zte.settings", "com.zte.settings.MainActivity"},
+                {"com.android.settings", "com.android.settings.Settings"}
+        };
+        for (String[] pair : tvIntents) {
+            try {
+                Intent i = new Intent();
+                i.setComponent(new ComponentName(pair[0], pair[1]));
+                i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                startActivity(i);
+                return;
+            } catch (Exception ignored) {
+            }
+        }
+        try {
+            Intent dev = new Intent(Settings.ACTION_DEVICE_INFO_SETTINGS);
+            dev.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+            startActivity(dev);
+            return;
+        } catch (Exception ignored) {
+        }
+        openAndroidSettings();
+    }
+
+    private void launchSettingsAction(String action) {
+        try {
+            Intent i = new Intent(action);
+            i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+            startActivity(i);
+        } catch (Exception e) {
+            openAndroidSettings();
+        }
     }
 
     private void openHomeOrAndroidSettings() {
@@ -3404,5 +4990,1188 @@ public final class MainActivity extends Activity implements AppAdapter.OnAppInte
             startActivity(new Intent(Settings.ACTION_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
         } catch (Exception ignored) {
         }
+    }
+
+    // =========================================================================
+    // 10. CEK UPDATE & UPDATE OTOMATIS DARI GITHUB RELEASES
+    // =========================================================================
+
+    private void showGithubUpdateSettingsDialog() {
+        String curVer = AppUpdateManager.getCurrentVersionName(this)
+                + " (Build " + AppUpdateManager.getCurrentVersionCode(this) + ")";
+        String[] opts = new String[]{
+                "1. Cek Update dari GitHub Sekarang (" + config.githubRepoSlug + ")",
+                "2. Cek Update Otomatis Saat Launcher Dibuka: " + (config.autoCheckGithubUpdate ? "AKTIF (ON)" : "MATI (OFF)"),
+                "3. Download & Update Otomatis Saat Ada Pembaruan: " + (config.autoDownloadInstallUpdate ? "AKTIF (ON)" : "MATI (OFF)"),
+                "4. Ubah Repositori GitHub (" + config.githubRepoSlug + ")",
+                "5. Versi Terpasang Saat Ini: " + curVer
+        };
+
+        AlertDialog.Builder builder = new AlertDialog.Builder(this)
+                .setTitle("Cek Update & Update Otomatis GitHub")
+                .setItems(opts, new DialogInterface.OnClickListener() {
+                    @Override
+                    public void onClick(DialogInterface dialog, int which) {
+                        if (which == 0) {
+                            checkGithubUpdate(false);
+                        } else if (which == 1) {
+                            config.autoCheckGithubUpdate = !config.autoCheckGithubUpdate;
+                            Config.saveUserPref(MainActivity.this, "pref_auto_check_update", config.autoCheckGithubUpdate);
+                            showGithubUpdateSettingsDialog();
+                        } else if (which == 2) {
+                            config.autoDownloadInstallUpdate = !config.autoDownloadInstallUpdate;
+                            Config.saveUserPref(MainActivity.this, "pref_auto_install_update", config.autoDownloadInstallUpdate);
+                            showGithubUpdateSettingsDialog();
+                        } else if (which == 3) {
+                            showEditGithubRepoDialog();
+                        } else if (which == 4) {
+                            Toast.makeText(MainActivity.this, "Crb Launcher v" + curVer, Toast.LENGTH_SHORT).show();
+                        }
+                    }
+                })
+                .setNegativeButton("Tutup", null);
+        showTranslucentDialog(builder);
+    }
+
+    private void showEditGithubRepoDialog() {
+        float density = getResources().getDisplayMetrics().density;
+        LinearLayout box = new LinearLayout(this);
+        box.setOrientation(LinearLayout.VERTICAL);
+        box.setPadding((int) (24 * density), (int) (16 * density), (int) (24 * density), (int) (10 * density));
+        box.setBackgroundColor(Color.TRANSPARENT);
+
+        TextView hint = new TextView(this);
+        hint.setText("Masukkan username/nama-repo GitHub Anda (contoh: marid4/CrbLauncher):");
+        hint.setTextColor(0xFF7DD3FC);
+        hint.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f);
+        hint.setPadding(0, 0, 0, (int) (8 * density));
+        box.addView(hint);
+
+        final EditText et = new EditText(this);
+        et.setText(config.githubRepoSlug);
+        et.setSingleLine(true);
+        box.addView(et);
+
+        AlertDialog.Builder builder = new AlertDialog.Builder(this)
+                .setTitle("Repositori GitHub Update")
+                .setView(box)
+                .setPositiveButton("Simpan & Cek Update", new DialogInterface.OnClickListener() {
+                    @Override
+                    public void onClick(DialogInterface dialog, int which) {
+                        String val = et.getText() != null ? et.getText().toString().trim() : "";
+                        if (!val.isEmpty()) {
+                            config.githubRepoSlug = val;
+                            Config.saveUserStringPref(MainActivity.this, "pref_github_repo", val);
+                        }
+                        checkGithubUpdate(false);
+                    }
+                })
+                .setNegativeButton("Batal", null);
+        showTranslucentDialog(builder);
+    }
+
+    private void checkGithubUpdate(final boolean silentIfUpToDate) {
+        if (updateManager == null) return;
+        if (!silentIfUpToDate) {
+            Toast.makeText(this, "Memeriksa pembaruan dari GitHub (" + config.githubRepoSlug + ")...", Toast.LENGTH_SHORT).show();
+        }
+        updateManager.checkLatestReleaseAsync(this, config.githubRepoSlug, new AppUpdateManager.OnCheckListener() {
+            @Override
+            public void onCheckComplete(final AppUpdateManager.ReleaseInfo info, String errorMessage) {
+                if (errorMessage != null) {
+                    if (!silentIfUpToDate) {
+                        Toast.makeText(MainActivity.this, errorMessage, Toast.LENGTH_LONG).show();
+                    }
+                    return;
+                }
+                if (info == null || !info.hasUpdate) {
+                    if (!silentIfUpToDate) {
+                        String tag = info != null ? info.tagName : "-";
+                        Toast.makeText(
+                                MainActivity.this,
+                                "Crb Launcher sudah versi terbaru (Terpasang: "
+                                        + AppUpdateManager.getCurrentVersionName(MainActivity.this)
+                                        + " | GitHub: " + tag + ")",
+                                Toast.LENGTH_LONG
+                        ).show();
+                    }
+                    return;
+                }
+
+                // Ada pembaruan di GitHub!
+                if (silentIfUpToDate && config.autoDownloadInstallUpdate) {
+                    startDownloadAndInstallUpdate(info);
+                } else {
+                    String sizeMb = info.apkSizeBytes > 0
+                            ? String.format(Locale.US, "%.1f MB", info.apkSizeBytes / (1024f * 1024f))
+                            : "-";
+                    String msg = "Versi Baru Tersedia di GitHub!\n\n"
+                            + "Rilis   : " + info.releaseName + " (" + info.tagName + ")\n"
+                            + "File    : " + info.apkFileName + " (" + sizeMb + ")\n\n"
+                            + (info.body != null ? info.body : "");
+
+                    AlertDialog.Builder builder = new AlertDialog.Builder(MainActivity.this)
+                            .setTitle("Pembaruan Crb Launcher Tersedia")
+                            .setMessage(msg)
+                            .setPositiveButton("Download & Update Sekarang", new DialogInterface.OnClickListener() {
+                                @Override
+                                public void onClick(DialogInterface dialog, int which) {
+                                    startDownloadAndInstallUpdate(info);
+                                }
+                            })
+                            .setNegativeButton("Nanti", null);
+                    showTranslucentDialog(builder);
+                }
+            }
+        });
+    }
+
+    private void startDownloadAndInstallUpdate(final AppUpdateManager.ReleaseInfo info) {
+        if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.O) {
+            if (!getPackageManager().canRequestPackageInstalls()) {
+                Toast.makeText(
+                        this,
+                        "Izinkan 'Install unknown apps' untuk Crb Launcher agar update otomatis berjalan.",
+                        Toast.LENGTH_LONG
+                ).show();
+                try {
+                    Intent permIntent = new Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES);
+                    permIntent.setData(Uri.parse("package:" + getPackageName()));
+                    permIntent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                    startActivity(permIntent);
+                } catch (Exception ignored) {
+                }
+                return;
+            }
+        }
+
+        final TextView progressTv = new TextView(this);
+        progressTv.setText("Mengunduh pembaruan " + info.tagName + " (0%)...");
+        progressTv.setTextColor(0xFFFFFFFF);
+        progressTv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f);
+        progressTv.setPadding(40, 28, 40, 28);
+
+        final AlertDialog progressDlg = showTranslucentDialog(
+                new AlertDialog.Builder(this)
+                        .setTitle("Mengunduh Update Crb Launcher")
+                        .setView(progressTv)
+                        .setCancelable(false)
+        );
+
+        updateManager.downloadApkAsync(this, info.apkDownloadUrl, new AppUpdateManager.OnDownloadListener() {
+            @Override
+            public void onProgress(int percent, long downloadedBytes, long totalBytes) {
+                progressTv.setText("Mengunduh " + info.apkFileName + ": " + percent + "%");
+            }
+
+            @Override
+            public void onCompleted(File apkFile) {
+                try {
+                    progressDlg.dismiss();
+                } catch (Exception ignored) {
+                }
+                Toast.makeText(MainActivity.this, "Download selesai, membuka installer update...", Toast.LENGTH_SHORT).show();
+                try {
+                    AppUpdateManager.launchApkInstaller(MainActivity.this);
+                } catch (Exception e) {
+                    Toast.makeText(MainActivity.this, "Gagal membuka installer: " + e.getMessage(), Toast.LENGTH_LONG).show();
+                }
+            }
+
+            @Override
+            public void onError(String errorMessage) {
+                try {
+                    progressDlg.dismiss();
+                } catch (Exception ignored) {
+                }
+                Toast.makeText(MainActivity.this, errorMessage, Toast.LENGTH_LONG).show();
+            }
+        });
+    }
+
+    // =========================================================================
+    // 11. ADDON ADGUARD HOME & DNS (BLOKIR IKLAN & PRIVATE DNS)
+    // =========================================================================
+
+    private void showAdGuardDnsAddonDialog() {
+        String activeDnsName = AdGuardDnsManager.DNS_PRESET_NAMES[config.dnsPresetIndex];
+        String activeDot = (config.dnsPresetIndex == 5)
+                ? config.customDnsHost
+                : AdGuardDnsManager.DNS_PRESET_DOT_HOSTS[config.dnsPresetIndex];
+
+        List<IconMenuItem> opts = new ArrayList<>();
+        opts.add(new IconMenuItem("STS", 0xFF22C55E,
+                "Cek Status & Statistik AdGuard Home",
+                "Server: " + config.adguardHomeUrl + " (Total Query & Iklan Diblokir)"));
+        opts.add(new IconMenuItem("ON", 0xFF10B981,
+                "Aktifkan Proteksi AdGuard Home",
+                "Nyalakan filter pemblokiran iklan & tracker di server AdGuard Home"));
+        opts.add(new IconMenuItem("OFF", 0xFFEF4444,
+                "Matikan Sementara Proteksi AdGuard Home",
+                "Jeda pemblokiran iklan AdGuard Home secara langsung"));
+        opts.add(new IconMenuItem("SRV", 0xFF38BDF8,
+                "Atur Server, Username & Password AdGuard Home",
+                "Saat ini: " + config.adguardHomeUrl + " (" + config.adguardUsername + ")"));
+        opts.add(new IconMenuItem("DNS", 0xFFF59E0B,
+                "Pilih Preset DNS / Private DNS (DoT)",
+                activeDnsName + " (" + activeDot + ")"));
+        opts.add(new IconMenuItem("PNG", 0xFFA855F7,
+                "Tes Ping / Kecepatan Koneksi DNS",
+                "Uji latensi & jangkauan server " + activeDot));
+        opts.add(new IconMenuItem("NET", 0xFF60A5FA,
+                "Buka Pengaturan Jaringan / Private DNS TV",
+                "Buka menu Wi-Fi / Jaringan untuk menempel hostname Private DNS"));
+
+        showIconMenuDialog("Addon AdGuard Home & DNS", opts, new OnIconMenuClickListener() {
+            @Override
+            public void onItemClick(int which, AlertDialog d) {
+                switch (which) {
+                    case 0:
+                        fetchAndShowAdGuardStatusDialog();
+                        break;
+                    case 1:
+                        toggleAdGuardProtectionAsync(true);
+                        break;
+                    case 2:
+                        toggleAdGuardProtectionAsync(false);
+                        break;
+                    case 3:
+                        showEditAdGuardConfigDialog();
+                        break;
+                    case 4:
+                        showDnsPresetPickerDialog();
+                        break;
+                    case 5:
+                        testActiveDnsAsync();
+                        break;
+                    case 6:
+                        openWifiSettings();
+                        break;
+                }
+            }
+        });
+    }
+
+    private void fetchAndShowAdGuardStatusDialog() {
+        Toast.makeText(this, "Menghubungi AdGuard Home (" + config.adguardHomeUrl + ")...", Toast.LENGTH_SHORT).show();
+        bgExecutor.execute(new Runnable() {
+            @Override
+            public void run() {
+                final AdGuardDnsManager.AdGuardStatus st = AdGuardDnsManager.fetchAdGuardStatusSync(
+                        config.adguardHomeUrl, config.adguardUsername, config.adguardPassword);
+                mainHandler.post(new Runnable() {
+                    @Override
+                    public void run() {
+                        String msg;
+                        if (!st.connected) {
+                            msg = "Status Koneksi : GAGAL TERHUBUNG\n"
+                                    + "Server         : " + config.adguardHomeUrl + "\n\n"
+                                    + "Keterangan     : " + st.errorMessage + "\n\n"
+                                    + "Pastikan IP & Port AdGuard Home benar dan TV berada di jaringan lokal yang sama.";
+                        } else {
+                            msg = "Status Koneksi : TERHUBUNG (ONLINE)\n"
+                                    + "Server         : " + config.adguardHomeUrl + "\n"
+                                    + "Versi AdGuard  : " + st.version + " (" + st.dnsAddresses + ")\n"
+                                    + "Proteksi Iklan : " + (st.protectionEnabled ? "AKTIF (ON)" : "MATI (OFF)") + "\n"
+                                    + "Total Query    : " + st.totalQueries + "\n"
+                                    + "Iklan Diblokir : " + st.blockedFiltering;
+                        }
+                        AlertDialog.Builder builder = new AlertDialog.Builder(MainActivity.this)
+                                .setTitle("Status AdGuard Home")
+                                .setMessage(msg)
+                                .setPositiveButton(st.connected && st.protectionEnabled ? "Matikan Proteksi" : "Aktifkan Proteksi",
+                                        new DialogInterface.OnClickListener() {
+                                            @Override
+                                            public void onClick(DialogInterface dialog, int which) {
+                                                toggleAdGuardProtectionAsync(!st.protectionEnabled);
+                                            }
+                                        })
+                                .setNegativeButton("Tutup", null);
+                        showTranslucentDialog(builder);
+                    }
+                });
+            }
+        });
+    }
+
+    private void toggleAdGuardProtectionAsync(final boolean enable) {
+        bgExecutor.execute(new Runnable() {
+            @Override
+            public void run() {
+                final boolean ok = AdGuardDnsManager.setAdGuardProtectionSync(
+                        config.adguardHomeUrl, config.adguardUsername, config.adguardPassword, enable);
+                mainHandler.post(new Runnable() {
+                    @Override
+                    public void run() {
+                        if (ok) {
+                            Toast.makeText(
+                                    MainActivity.this,
+                                    "Proteksi AdGuard Home: " + (enable ? "DIAKTIFKAN" : "DIMATIKAN"),
+                                    Toast.LENGTH_SHORT
+                            ).show();
+                        } else {
+                            Toast.makeText(
+                                    MainActivity.this,
+                                    "Gagal mengubah proteksi AdGuard Home. Periksa alamat/login server.",
+                                    Toast.LENGTH_LONG
+                            ).show();
+                        }
+                    }
+                });
+            }
+        });
+    }
+
+    private void showEditAdGuardConfigDialog() {
+        float density = getResources().getDisplayMetrics().density;
+        LinearLayout box = new LinearLayout(this);
+        box.setOrientation(LinearLayout.VERTICAL);
+        box.setPadding((int) (22 * density), (int) (14 * density), (int) (22 * density), (int) (10 * density));
+        box.setBackgroundColor(Color.TRANSPARENT);
+
+        TextView lblUrl = new TextView(this);
+        lblUrl.setText("Alamat Server AdGuard Home (contoh: http://192.168.1.2:3000):");
+        lblUrl.setTextColor(0xFF7DD3FC);
+        lblUrl.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.5f);
+        box.addView(lblUrl);
+
+        final EditText etUrl = new EditText(this);
+        etUrl.setText(config.adguardHomeUrl);
+        etUrl.setSingleLine(true);
+        box.addView(etUrl);
+
+        TextView lblUser = new TextView(this);
+        lblUser.setText("\nUsername AdGuard Home:");
+        lblUser.setTextColor(0xFF7DD3FC);
+        lblUser.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.5f);
+        box.addView(lblUser);
+
+        final EditText etUser = new EditText(this);
+        etUser.setText(config.adguardUsername);
+        etUser.setSingleLine(true);
+        box.addView(etUser);
+
+        TextView lblPass = new TextView(this);
+        lblPass.setText("\nPassword AdGuard Home:");
+        lblPass.setTextColor(0xFF7DD3FC);
+        lblPass.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.5f);
+        box.addView(lblPass);
+
+        final EditText etPass = new EditText(this);
+        etPass.setText(config.adguardPassword);
+        etPass.setSingleLine(true);
+        box.addView(etPass);
+
+        AlertDialog.Builder builder = new AlertDialog.Builder(this)
+                .setTitle("Konfigurasi Server AdGuard Home")
+                .setView(box)
+                .setPositiveButton("Simpan & Cek Status", new DialogInterface.OnClickListener() {
+                    @Override
+                    public void onClick(DialogInterface dialog, int which) {
+                        config.adguardHomeUrl = AdGuardDnsManager.normalizeServerUrl(
+                                etUrl.getText() != null ? etUrl.getText().toString() : "");
+                        config.adguardUsername = etUser.getText() != null ? etUser.getText().toString().trim() : "";
+                        config.adguardPassword = etPass.getText() != null ? etPass.getText().toString() : "";
+                        Config.saveUserStringPref(MainActivity.this, "pref_adguard_url", config.adguardHomeUrl);
+                        Config.saveUserStringPref(MainActivity.this, "pref_adguard_user", config.adguardUsername);
+                        Config.saveUserStringPref(MainActivity.this, "pref_adguard_pass", config.adguardPassword);
+                        fetchAndShowAdGuardStatusDialog();
+                    }
+                })
+                .setNegativeButton("Batal", null);
+        showTranslucentDialog(builder);
+    }
+
+    private void showDnsPresetPickerDialog() {
+        List<IconMenuItem> items = new ArrayList<>();
+        String[] tags = new String[]{"ADG", "FAM", "UNF", "CF", "GGL", "CUS"};
+        int[] cols = new int[]{0xFF22C55E, 0xFF10B981, 0xFF38BDF8, 0xFFF59E0B, 0xFF60A5FA, 0xFFA855F7};
+
+        for (int i = 0; i < AdGuardDnsManager.DNS_PRESET_NAMES.length; i++) {
+            String host = (i == 5) ? config.customDnsHost : AdGuardDnsManager.DNS_PRESET_DOT_HOSTS[i];
+            String mark = (i == config.dnsPresetIndex) ? " [AKTIF]" : "";
+            items.add(new IconMenuItem(
+                    tags[i], cols[i],
+                    AdGuardDnsManager.DNS_PRESET_NAMES[i] + mark,
+                    "Private DNS: " + host + "  |  IP: " + AdGuardDnsManager.DNS_PRESET_IPS[i]
+            ));
+        }
+
+        showIconMenuDialog("Pilih Preset DNS / Private DNS (DoT)", items, new OnIconMenuClickListener() {
+            @Override
+            public void onItemClick(int which, AlertDialog d) {
+                config.dnsPresetIndex = which;
+                Config.saveUserIntPref(MainActivity.this, "pref_dns_preset_idx", which);
+                if (which == 5) {
+                    showEditCustomDnsDialog();
+                    return;
+                }
+                String host = AdGuardDnsManager.DNS_PRESET_DOT_HOSTS[which];
+                boolean applied = AdGuardDnsManager.tryApplyAndroidPrivateDns(MainActivity.this, host);
+                if (applied) {
+                    Toast.makeText(MainActivity.this, "Private DNS aktif: " + host, Toast.LENGTH_LONG).show();
+                } else {
+                    AlertDialog.Builder infoDlg = new AlertDialog.Builder(MainActivity.this)
+                            .setTitle("Terapkan Private DNS di Pengaturan TV")
+                            .setMessage("Preset DNS terpilih:\n" + AdGuardDnsManager.DNS_PRESET_NAMES[which]
+                                    + "\n\nHostname Private DNS (DoT):\n  " + host
+                                    + "\n\nIP DNS:\n  " + AdGuardDnsManager.DNS_PRESET_IPS[which]
+                                    + "\n\nAndroid membatasi ubah Private DNS langsung oleh aplikasi pihak ketiga tanpa ADB. Silakan masukkan hostname di atas pada menu Jaringan -> Private DNS TV.")
+                            .setPositiveButton("Buka Pengaturan Jaringan", new DialogInterface.OnClickListener() {
+                                @Override
+                                public void onClick(DialogInterface dialog, int w) {
+                                    openWifiSettings();
+                                }
+                            })
+                            .setNegativeButton("Tutup", null);
+                    showTranslucentDialog(infoDlg);
+                }
+            }
+        });
+    }
+
+    private void showEditCustomDnsDialog() {
+        float density = getResources().getDisplayMetrics().density;
+        LinearLayout box = new LinearLayout(this);
+        box.setOrientation(LinearLayout.VERTICAL);
+        box.setPadding((int) (22 * density), (int) (14 * density), (int) (22 * density), (int) (10 * density));
+        box.setBackgroundColor(Color.TRANSPARENT);
+
+        TextView hint = new TextView(this);
+        hint.setText("Masukkan Hostname / IP DNS Custom atau AdGuard Home Anda:");
+        hint.setTextColor(0xFF7DD3FC);
+        hint.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f);
+        hint.setPadding(0, 0, 0, (int) (8 * density));
+        box.addView(hint);
+
+        final EditText et = new EditText(this);
+        et.setText(config.customDnsHost);
+        et.setSingleLine(true);
+        box.addView(et);
+
+        AlertDialog.Builder builder = new AlertDialog.Builder(this)
+                .setTitle("DNS Custom / AdGuard Home")
+                .setView(box)
+                .setPositiveButton("Simpan & Tes Ping", new DialogInterface.OnClickListener() {
+                    @Override
+                    public void onClick(DialogInterface dialog, int which) {
+                        String val = et.getText() != null ? et.getText().toString().trim() : "";
+                        if (!val.isEmpty()) {
+                            config.customDnsHost = val;
+                            Config.saveUserStringPref(MainActivity.this, "pref_custom_dns_host", val);
+                        }
+                        testActiveDnsAsync();
+                    }
+                })
+                .setNegativeButton("Batal", null);
+        showTranslucentDialog(builder);
+    }
+
+    private void testActiveDnsAsync() {
+        final String target = (config.dnsPresetIndex == 5)
+                ? config.customDnsHost
+                : AdGuardDnsManager.DNS_PRESET_DOT_HOSTS[config.dnsPresetIndex];
+        Toast.makeText(this, "Menguji koneksi DNS ke " + target + "...", Toast.LENGTH_SHORT).show();
+        bgExecutor.execute(new Runnable() {
+            @Override
+            public void run() {
+                final String result = AdGuardDnsManager.testDnsConnectivitySync(target);
+                mainHandler.post(new Runnable() {
+                    @Override
+                    public void run() {
+                        AlertDialog.Builder builder = new AlertDialog.Builder(MainActivity.this)
+                                .setTitle("Hasil Tes Ping DNS")
+                                .setMessage("Target DNS : " + target + "\nHasil      : " + result)
+                                .setPositiveButton("OK", null);
+                        showTranslucentDialog(builder);
+                    }
+                });
+            }
+        });
+    }
+
+    // =========================================================================
+    // ADDON DOA SEHARI-HARI & LAFADZ AL-QUR'AN DENGAN SUARA
+    // =========================================================================
+
+    private void rotateDuaCard() {
+        if (duaManager == null || duaCard == null) return;
+        DailyDuaManager.DuaItem item = duaManager.getNextRotatedItem();
+        if (item == null) return;
+        currentCardDua = item;
+        if (duaCardTitle != null) {
+            String tag = DailyDuaManager.CAT_QURAN.equals(item.category) ? "AL-QUR'AN" : "DOA HARIAN";
+            duaCardTitle.setText(tag + " | " + item.title);
+        }
+        if (duaCardArabic != null) {
+            duaCardArabic.setText(item.arabicText);
+        }
+        if (duaCardLatin != null) {
+            duaCardLatin.setText(item.latinText);
+        }
+        if (duaCardMeaning != null) {
+            duaCardMeaning.setText("Artinya: \"" + item.indonesianMeaning + "\"");
+        }
+    }
+
+    private void showDailyDuaDialog() {
+        showDailyDuaDialog(null);
+    }
+
+    private void showDailyDuaDialog(final DailyDuaManager.DuaItem initialItem) {
+        if (duaManager == null) {
+            duaManager = new DailyDuaManager();
+        }
+        final float density = getResources().getDisplayMetrics().density;
+
+        LinearLayout root = new LinearLayout(this);
+        root.setOrientation(LinearLayout.VERTICAL);
+        root.setPadding((int) (14 * density), (int) (10 * density), (int) (14 * density), (int) (10 * density));
+        root.setBackgroundColor(Color.TRANSPARENT);
+
+        // Baris Tab Kategori
+        LinearLayout tabRow = new LinearLayout(this);
+        tabRow.setOrientation(LinearLayout.HORIZONTAL);
+        LinearLayout.LayoutParams tabRowLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        tabRowLp.bottomMargin = (int) (10 * density);
+        tabRow.setLayoutParams(tabRowLp);
+
+        final TextView tabDoa = new TextView(this);
+        final TextView tabQuran = new TextView(this);
+        tabDoa.setText("DOA SEHARI-HARI");
+        tabQuran.setText("LAFADZ AL-QUR'AN");
+
+        for (TextView tab : new TextView[]{tabDoa, tabQuran}) {
+            LinearLayout.LayoutParams tLp = new LinearLayout.LayoutParams(
+                    0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
+            tLp.rightMargin = (int) (6 * density);
+            tab.setLayoutParams(tLp);
+            tab.setGravity(Gravity.CENTER);
+            tab.setPadding((int) (8 * density), (int) (8 * density), (int) (8 * density), (int) (8 * density));
+            tab.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f);
+            tab.setTypeface(Typeface.DEFAULT_BOLD);
+            tab.setTextColor(0xFFFFFFFF);
+            tab.setFocusable(true);
+            tab.setFocusableInTouchMode(true);
+            tab.setClickable(true);
+            tabRow.addView(tab);
+        }
+        root.addView(tabRow);
+
+        // Kartu Detail Utama (Arab, Latin, Arti, Kontrol Suara)
+        LinearLayout detailCard = new LinearLayout(this);
+        detailCard.setOrientation(LinearLayout.VERTICAL);
+        detailCard.setPadding((int) (14 * density), (int) (12 * density), (int) (14 * density), (int) (12 * density));
+        GradientDrawable cardBg = new GradientDrawable();
+        cardBg.setCornerRadius(14f * density);
+        cardBg.setColor(0x550F172A);
+        cardBg.setStroke((int) (1.2f * density), 0x5538BDF8);
+        detailCard.setBackground(cardBg);
+        LinearLayout.LayoutParams dcLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        dcLp.bottomMargin = (int) (10 * density);
+        detailCard.setLayoutParams(dcLp);
+
+        final TextView tvDuaTitle = new TextView(this);
+        tvDuaTitle.setTextColor(0xFFFFFFFF);
+        tvDuaTitle.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f);
+        tvDuaTitle.setTypeface(Typeface.DEFAULT_BOLD);
+        detailCard.addView(tvDuaTitle);
+
+        final TextView tvDuaSource = new TextView(this);
+        tvDuaSource.setTextColor(0xFF94A3B8);
+        tvDuaSource.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f);
+        tvDuaSource.setPadding(0, (int) (2 * density), 0, (int) (8 * density));
+        detailCard.addView(tvDuaSource);
+
+        final TextView tvDuaArabic = new TextView(this);
+        tvDuaArabic.setTextColor(0xFFFEF08A);
+        tvDuaArabic.setTextSize(TypedValue.COMPLEX_UNIT_SP, 22f);
+        tvDuaArabic.setGravity(Gravity.CENTER);
+        tvDuaArabic.setLineSpacing(0f, 1.35f);
+        tvDuaArabic.setPadding(0, (int) (4 * density), 0, (int) (8 * density));
+        tvDuaArabic.setShadowLayer(4f, 0f, 1f, 0xEE000000);
+        detailCard.addView(tvDuaArabic);
+
+        final TextView tvDuaLatin = new TextView(this);
+        tvDuaLatin.setTextColor(0xFFBAE6FD);
+        tvDuaLatin.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f);
+        tvDuaLatin.setTypeface(Typeface.DEFAULT, Typeface.ITALIC);
+        tvDuaLatin.setPadding(0, 0, 0, (int) (6 * density));
+        detailCard.addView(tvDuaLatin);
+
+        final TextView tvDuaMeaning = new TextView(this);
+        tvDuaMeaning.setTextColor(0xFFE2E8F0);
+        tvDuaMeaning.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f);
+        tvDuaMeaning.setPadding(0, 0, 0, (int) (8 * density));
+        detailCard.addView(tvDuaMeaning);
+
+        final TextView tvAudioStatus = new TextView(this);
+        tvAudioStatus.setText("Status Suara: Siap diputar");
+        tvAudioStatus.setTextColor(0xFF34D399);
+        tvAudioStatus.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.5f);
+        tvAudioStatus.setPadding(0, 0, 0, (int) (8 * density));
+        detailCard.addView(tvAudioStatus);
+
+        LinearLayout btnRow = new LinearLayout(this);
+        btnRow.setOrientation(LinearLayout.HORIZONTAL);
+        final TextView btnPlay = new TextView(this);
+        btnPlay.setText("Putar Suara");
+        final TextView btnStop = new TextView(this);
+        btnStop.setText("Stop Suara");
+
+        for (final TextView b : new TextView[]{btnPlay, btnStop}) {
+            LinearLayout.LayoutParams bLp = new LinearLayout.LayoutParams(
+                    0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
+            bLp.rightMargin = (int) (8 * density);
+            b.setLayoutParams(bLp);
+            b.setGravity(Gravity.CENTER);
+            b.setPadding((int) (10 * density), (int) (8 * density), (int) (10 * density), (int) (8 * density));
+            b.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f);
+            b.setTypeface(Typeface.DEFAULT_BOLD);
+            b.setTextColor(0xFFFFFFFF);
+            b.setFocusable(true);
+            b.setFocusableInTouchMode(true);
+            b.setClickable(true);
+
+            final GradientDrawable nb = new GradientDrawable();
+            nb.setCornerRadius(10f * density);
+            nb.setColor(b == btnPlay ? 0x99059669 : 0x99DC2626);
+            nb.setStroke((int) (1f * density), 0x55FFFFFF);
+
+            final GradientDrawable fb = new GradientDrawable();
+            fb.setCornerRadius(10f * density);
+            fb.setColor(b == btnPlay ? 0xCC10B981 : 0xCCEF4444);
+            fb.setStroke((int) (2.2f * density), 0xFFFDE047);
+
+            b.setBackground(nb);
+            b.setOnFocusChangeListener(new View.OnFocusChangeListener() {
+                @Override
+                public void onFocusChange(View v, boolean hasFocus) {
+                    v.setBackground(hasFocus ? fb : nb);
+                    v.animate().scaleX(hasFocus ? 1.03f : 1f).scaleY(hasFocus ? 1.03f : 1f).setDuration(120).start();
+                }
+            });
+            btnRow.addView(b);
+        }
+        detailCard.addView(btnRow);
+        root.addView(detailCard);
+
+        // Daftar Scrollable Item Doa / Ayat
+        ScrollView listScroll = new ScrollView(this);
+        LinearLayout.LayoutParams scLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, (int) (190 * density));
+        listScroll.setLayoutParams(scLp);
+        final LinearLayout listContainer = new LinearLayout(this);
+        listContainer.setOrientation(LinearLayout.VERTICAL);
+        listScroll.addView(listContainer);
+        root.addView(listScroll);
+
+        final DailyDuaManager.DuaItem[] currentSelected = new DailyDuaManager.DuaItem[1];
+        final String[] currentCategory = new String[]{
+                (initialItem != null && DailyDuaManager.CAT_QURAN.equals(initialItem.category))
+                        ? DailyDuaManager.CAT_QURAN
+                        : DailyDuaManager.CAT_DOA
+        };
+        final DailyDuaManager.DuaItem[] pendingInitial = new DailyDuaManager.DuaItem[]{initialItem};
+
+        final DailyDuaManager.OnAudioStateListener audioListener = new DailyDuaManager.OnAudioStateListener() {
+            @Override
+            public void onAudioStatus(final String statusMessage, boolean playing) {
+                mainHandler.post(new Runnable() {
+                    @Override
+                    public void run() {
+                        tvAudioStatus.setText("Status Suara: " + statusMessage);
+                    }
+                });
+            }
+        };
+
+        final Runnable updateDetailCard = new Runnable() {
+            @Override
+            public void run() {
+                DailyDuaManager.DuaItem sel = currentSelected[0];
+                if (sel == null) return;
+                tvDuaTitle.setText(sel.title);
+                tvDuaSource.setText("Sumber: " + sel.sourceRef
+                        + (!sel.audioUrl.isEmpty() ? "  |  Audio: Qari Alafasy" : "  |  Audio: Vokal TTS"));
+                tvDuaArabic.setText(sel.arabicText);
+                tvDuaLatin.setText(sel.latinText);
+                tvDuaMeaning.setText("Artinya: \"" + sel.indonesianMeaning + "\"");
+            }
+        };
+
+        final Runnable renderCategory = new Runnable() {
+            @Override
+            public void run() {
+                boolean isDoa = DailyDuaManager.CAT_DOA.equals(currentCategory[0]);
+                GradientDrawable activeTabBg = new GradientDrawable();
+                activeTabBg.setCornerRadius(10f * density);
+                activeTabBg.setColor(0x990284C7);
+                activeTabBg.setStroke((int) (1.8f * density), 0xFFFDE047);
+
+                GradientDrawable inactiveTabBg = new GradientDrawable();
+                inactiveTabBg.setCornerRadius(10f * density);
+                inactiveTabBg.setColor(0x361E293B);
+                inactiveTabBg.setStroke((int) (1f * density), 0x44FFFFFF);
+
+                tabDoa.setBackground(isDoa ? activeTabBg : inactiveTabBg);
+                tabQuran.setBackground(!isDoa ? activeTabBg : inactiveTabBg);
+
+                listContainer.removeAllViews();
+                List<DailyDuaManager.DuaItem> items = duaManager.getItemsByCategory(currentCategory[0]);
+                if (!items.isEmpty()) {
+                    DailyDuaManager.DuaItem chosen = items.get(0);
+                    if (pendingInitial[0] != null) {
+                        for (DailyDuaManager.DuaItem cand : items) {
+                            if (cand.id.equals(pendingInitial[0].id)) {
+                                chosen = cand;
+                                break;
+                            }
+                        }
+                        pendingInitial[0] = null;
+                    }
+                    currentSelected[0] = chosen;
+                    updateDetailCard.run();
+                }
+
+                for (int i = 0; i < items.size(); i++) {
+                    final DailyDuaManager.DuaItem item = items.get(i);
+                    final LinearLayout row = new LinearLayout(MainActivity.this);
+                    row.setOrientation(LinearLayout.VERTICAL);
+                    row.setPadding((int) (10 * density), (int) (8 * density), (int) (10 * density), (int) (8 * density));
+                    row.setFocusable(true);
+                    row.setFocusableInTouchMode(true);
+                    row.setClickable(true);
+
+                    LinearLayout.LayoutParams rLp = new LinearLayout.LayoutParams(
+                            ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+                    rLp.bottomMargin = (int) (6 * density);
+                    row.setLayoutParams(rLp);
+
+                    final GradientDrawable normalBg = new GradientDrawable();
+                    normalBg.setCornerRadius(10f * density);
+                    normalBg.setColor(0x361E293B);
+                    normalBg.setStroke((int) (1f * density), 0x44FFFFFF);
+
+                    final GradientDrawable focusedBg = new GradientDrawable();
+                    focusedBg.setCornerRadius(10f * density);
+                    focusedBg.setColor(0x880284C7);
+                    focusedBg.setStroke((int) (2.2f * density), 0xFFFDE047);
+
+                    row.setBackground(normalBg);
+                    row.setOnFocusChangeListener(new View.OnFocusChangeListener() {
+                        @Override
+                        public void onFocusChange(View v, boolean hasFocus) {
+                            v.setBackground(hasFocus ? focusedBg : normalBg);
+                        }
+                    });
+
+                    TextView rowTitle = new TextView(MainActivity.this);
+                    rowTitle.setText((i + 1) + ". " + item.title + " (" + item.sourceRef + ")");
+                    rowTitle.setTextColor(0xFFFFFFFF);
+                    rowTitle.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f);
+                    rowTitle.setTypeface(Typeface.DEFAULT_BOLD);
+                    row.addView(rowTitle);
+
+                    TextView rowSub = new TextView(MainActivity.this);
+                    rowSub.setText(item.indonesianMeaning);
+                    rowSub.setTextColor(0xFFBAE6FD);
+                    rowSub.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f);
+                    rowSub.setMaxLines(1);
+                    rowSub.setEllipsize(TextUtils.TruncateAt.END);
+                    row.addView(rowSub);
+
+                    row.setOnClickListener(new View.OnClickListener() {
+                        @Override
+                        public void onClick(View v) {
+                            currentSelected[0] = item;
+                            updateDetailCard.run();
+                            duaManager.playDuaAudio(MainActivity.this, item, audioListener);
+                        }
+                    });
+
+                    listContainer.addView(row);
+                }
+            }
+        };
+
+        tabDoa.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                currentCategory[0] = DailyDuaManager.CAT_DOA;
+                renderCategory.run();
+            }
+        });
+        tabQuran.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                currentCategory[0] = DailyDuaManager.CAT_QURAN;
+                renderCategory.run();
+            }
+        });
+
+        btnPlay.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                if (currentSelected[0] != null) {
+                    duaManager.playDuaAudio(MainActivity.this, currentSelected[0], audioListener);
+                }
+            }
+        });
+        btnStop.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                duaManager.stopAudio();
+                tvAudioStatus.setText("Status Suara: Dihentikan");
+            }
+        });
+
+        renderCategory.run();
+
+        AlertDialog dlg = showTranslucentDialog(
+                new AlertDialog.Builder(this)
+                        .setTitle("Doa Sehari-hari & Lafadz Al-Qur'an")
+                        .setView(root)
+                        .setNegativeButton("Tutup", null)
+        );
+        dlg.setOnDismissListener(new DialogInterface.OnDismissListener() {
+            @Override
+            public void onDismiss(DialogInterface dialog) {
+                if (duaManager != null) {
+                    duaManager.stopAudio();
+                }
+            }
+        });
+    }
+
+    // =========================================================================
+    // ADDON TAB BARU: REMOTE ADB (WI-FI) & INFRA RED (IR BLASTER)
+    // =========================================================================
+
+    private void showRemoteAdbAndIrDialog() {
+        final float density = getResources().getDisplayMetrics().density;
+
+        LinearLayout root = new LinearLayout(this);
+        root.setOrientation(LinearLayout.VERTICAL);
+        root.setPadding((int) (14 * density), (int) (10 * density), (int) (14 * density), (int) (10 * density));
+        root.setBackgroundColor(Color.TRANSPARENT);
+
+        // Baris Tab: [ REMOTE ADB (WI-FI) ]  [ INFRA RED (IR) ]
+        LinearLayout tabRow = new LinearLayout(this);
+        tabRow.setOrientation(LinearLayout.HORIZONTAL);
+        LinearLayout.LayoutParams trLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        trLp.bottomMargin = (int) (10 * density);
+        tabRow.setLayoutParams(trLp);
+
+        final TextView tabAdb = new TextView(this);
+        final TextView tabIr = new TextView(this);
+        tabAdb.setText("REMOTE ADB (WI-FI)");
+        tabIr.setText("INFRA RED (IR)");
+
+        for (TextView tab : new TextView[]{tabAdb, tabIr}) {
+            LinearLayout.LayoutParams tLp = new LinearLayout.LayoutParams(
+                    0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
+            tLp.rightMargin = (int) (6 * density);
+            tab.setLayoutParams(tLp);
+            tab.setGravity(Gravity.CENTER);
+            tab.setPadding((int) (8 * density), (int) (8 * density), (int) (8 * density), (int) (8 * density));
+            tab.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f);
+            tab.setTypeface(Typeface.DEFAULT_BOLD);
+            tab.setTextColor(0xFFFFFFFF);
+            tab.setFocusable(true);
+            tab.setFocusableInTouchMode(true);
+            tab.setClickable(true);
+            tabRow.addView(tab);
+        }
+        root.addView(tabRow);
+
+        // Info Bar / Target Control
+        LinearLayout infoBox = new LinearLayout(this);
+        infoBox.setOrientation(LinearLayout.VERTICAL);
+        infoBox.setPadding((int) (10 * density), (int) (8 * density), (int) (10 * density), (int) (8 * density));
+        GradientDrawable ibBg = new GradientDrawable();
+        ibBg.setCornerRadius(12f * density);
+        ibBg.setColor(0x550F172A);
+        ibBg.setStroke((int) (1f * density), 0x4438BDF8);
+        infoBox.setBackground(ibBg);
+        LinearLayout.LayoutParams ibLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        ibLp.bottomMargin = (int) (10 * density);
+        infoBox.setLayoutParams(ibLp);
+
+        final TextView tvModeInfo = new TextView(this);
+        tvModeInfo.setTextColor(0xFFBAE6FD);
+        tvModeInfo.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.5f);
+        infoBox.addView(tvModeInfo);
+
+        final TextView tvRemoteStatus = new TextView(this);
+        tvRemoteStatus.setText("Status: Siap mengirim perintah");
+        tvRemoteStatus.setTextColor(0xFF34D399);
+        tvRemoteStatus.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f);
+        tvRemoteStatus.setPadding(0, (int) (4 * density), 0, (int) (6 * density));
+        infoBox.addView(tvRemoteStatus);
+
+        LinearLayout actionBar = new LinearLayout(this);
+        actionBar.setOrientation(LinearLayout.HORIZONTAL);
+        final TextView btnActionPrimary = createGlassPillButton("Atur IP ADB", 0xFF38BDF8, density);
+        final TextView btnActionSecondary = createGlassPillButton("Tes Koneksi ADB", 0xFF10B981, density);
+        actionBar.addView(btnActionPrimary);
+        actionBar.addView(btnActionSecondary);
+        infoBox.addView(actionBar);
+        root.addView(infoBox);
+
+        final boolean[] isAdbMode = new boolean[]{true};
+        final String[] adbHost = new String[]{RemoteControlManager.getSavedAdbHost(this)};
+        final int[] adbPort = new int[]{RemoteControlManager.getSavedAdbPort(this)};
+        final int[] irBrandIdx = new int[]{RemoteControlManager.getSavedIrBrandIndex(this)};
+
+        final Runnable refreshHeader = new Runnable() {
+            @Override
+            public void run() {
+                GradientDrawable activeBg = new GradientDrawable();
+                activeBg.setCornerRadius(10f * density);
+                activeBg.setColor(0x990284C7);
+                activeBg.setStroke((int) (1.8f * density), 0xFFFDE047);
+
+                GradientDrawable inactiveBg = new GradientDrawable();
+                inactiveBg.setCornerRadius(10f * density);
+                inactiveBg.setColor(0x361E293B);
+                inactiveBg.setStroke((int) (1f * density), 0x44FFFFFF);
+
+                tabAdb.setBackground(isAdbMode[0] ? activeBg : inactiveBg);
+                tabIr.setBackground(!isAdbMode[0] ? activeBg : inactiveBg);
+
+                if (isAdbMode[0]) {
+                    tvModeInfo.setText("Target ADB Wi-Fi: " + adbHost[0] + ":" + adbPort[0] + " (Port 5555)");
+                    btnActionPrimary.setText("Ganti IP ADB");
+                    btnActionSecondary.setText("Tes Koneksi ADB");
+                    btnActionSecondary.setVisibility(View.VISIBLE);
+                } else {
+                    boolean hasIr = RemoteControlManager.hasIrEmitter(MainActivity.this);
+                    tvModeInfo.setText("Merek IR: " + RemoteControlManager.IR_BRAND_NAMES[irBrandIdx[0]]
+                            + "  |  Sensor IR: " + (hasIr ? "TERSEDIA (38kHz NEC)" : "TIDAK ADA DI PERANGKAT INI"));
+                    btnActionPrimary.setText("Pilih Merek TV/STB");
+                    btnActionSecondary.setVisibility(View.GONE);
+                }
+            }
+        };
+
+        // Helper kirim tombol remote
+        final class RemoteDispatcher {
+            void send(final int btnCode, final String label) {
+                if (isAdbMode[0]) {
+                    final int keyCode = RemoteControlManager.mapButtonToAndroidKeyCode(btnCode);
+                    tvRemoteStatus.setText("Status: Mengirim ADB [" + label + "] ke " + adbHost[0] + "...");
+                    bgExecutor.execute(new Runnable() {
+                        @Override
+                        public void run() {
+                            final String res = RemoteControlManager.sendAdbKeyEventSync(adbHost[0], adbPort[0], keyCode);
+                            mainHandler.post(new Runnable() {
+                                @Override
+                                public void run() {
+                                    tvRemoteStatus.setText("Status: " + res);
+                                }
+                            });
+                        }
+                    });
+                } else {
+                    String res = RemoteControlManager.transmitIrButton(MainActivity.this, irBrandIdx[0], btnCode);
+                    tvRemoteStatus.setText("Status: " + res);
+                }
+            }
+        }
+        final RemoteDispatcher dispatcher = new RemoteDispatcher();
+
+        // Grid Tombol Remote (Baris Atas, D-Pad Tengah, Baris Media/Vol/Ch)
+        LinearLayout padBox = new LinearLayout(this);
+        padBox.setOrientation(LinearLayout.VERTICAL);
+
+        padBox.addView(buildRemoteButtonRow(
+                new String[]{"POWER", "HOME", "BACK", "MENU"},
+                new int[]{RemoteControlManager.BTN_POWER, RemoteControlManager.BTN_HOME, RemoteControlManager.BTN_BACK, RemoteControlManager.BTN_MENU},
+                new int[]{0x99DC2626, 0x660284C7, 0x66334155, 0x66334155},
+                dispatcher::send, density
+        ));
+        padBox.addView(buildRemoteButtonRow(
+                new String[]{"INPUT", "UP", "PLAY/PAUSE"},
+                new int[]{RemoteControlManager.BTN_INPUT, RemoteControlManager.BTN_UP, RemoteControlManager.BTN_PLAY_PAUSE},
+                new int[]{0x66475569, 0x880369A1, 0x667C3AED},
+                dispatcher::send, density
+        ));
+        padBox.addView(buildRemoteButtonRow(
+                new String[]{"LEFT", "OK", "RIGHT"},
+                new int[]{RemoteControlManager.BTN_LEFT, RemoteControlManager.BTN_OK, RemoteControlManager.BTN_RIGHT},
+                new int[]{0x880369A1, 0x99059669, 0x880369A1},
+                dispatcher::send, density
+        ));
+        padBox.addView(buildRemoteButtonRow(
+                new String[]{"VOL -", "DOWN", "VOL +"},
+                new int[]{RemoteControlManager.BTN_VOL_DOWN, RemoteControlManager.BTN_DOWN, RemoteControlManager.BTN_VOL_UP},
+                new int[]{0x66334155, 0x880369A1, 0x66334155},
+                dispatcher::send, density
+        ));
+        padBox.addView(buildRemoteButtonRow(
+                new String[]{"CH -", "MUTE", "CH +"},
+                new int[]{RemoteControlManager.BTN_CH_DOWN, RemoteControlManager.BTN_MUTE, RemoteControlManager.BTN_CH_UP},
+                new int[]{0x66334155, 0x77B45309, 0x66334155},
+                dispatcher::send, density
+        ));
+
+        root.addView(padBox);
+
+        tabAdb.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                isAdbMode[0] = true;
+                refreshHeader.run();
+            }
+        });
+        tabIr.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                isAdbMode[0] = false;
+                refreshHeader.run();
+            }
+        });
+
+        btnActionPrimary.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                if (isAdbMode[0]) {
+                    LinearLayout box = new LinearLayout(MainActivity.this);
+                    box.setOrientation(LinearLayout.VERTICAL);
+                    box.setPadding((int) (18 * density), (int) (10 * density), (int) (18 * density), (int) (6 * density));
+                    final EditText et = new EditText(MainActivity.this);
+                    et.setText(adbHost[0]);
+                    et.setHint("Contoh: 192.168.1.10 atau 127.0.0.1");
+                    et.setSingleLine(true);
+                    box.addView(et);
+                    showTranslucentDialog(new AlertDialog.Builder(MainActivity.this)
+                            .setTitle("Alamat IP Target ADB (Port 5555)")
+                            .setView(box)
+                            .setPositiveButton("Simpan", new DialogInterface.OnClickListener() {
+                                @Override
+                                public void onClick(DialogInterface d, int w) {
+                                    String val = et.getText() != null ? et.getText().toString().trim() : "";
+                                    if (!val.isEmpty()) {
+                                        adbHost[0] = val;
+                                        RemoteControlManager.saveAdbTarget(MainActivity.this, adbHost[0], adbPort[0]);
+                                        refreshHeader.run();
+                                    }
+                                }
+                            })
+                            .setNegativeButton("Batal", null));
+                } else {
+                    showTranslucentDialog(new AlertDialog.Builder(MainActivity.this)
+                            .setTitle("Pilih Merek TV / STB (Infra Red)")
+                            .setItems(RemoteControlManager.IR_BRAND_NAMES, new DialogInterface.OnClickListener() {
+                                @Override
+                                public void onClick(DialogInterface d, int w) {
+                                    irBrandIdx[0] = w;
+                                    RemoteControlManager.saveIrBrandIndex(MainActivity.this, w);
+                                    refreshHeader.run();
+                                }
+                            }));
+                }
+            }
+        });
+
+        btnActionSecondary.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                tvRemoteStatus.setText("Status: Menguji koneksi ke " + adbHost[0] + ":" + adbPort[0] + "...");
+                bgExecutor.execute(new Runnable() {
+                    @Override
+                    public void run() {
+                        final String res = RemoteControlManager.testAdbConnectionSync(adbHost[0], adbPort[0]);
+                        mainHandler.post(new Runnable() {
+                            @Override
+                            public void run() {
+                                tvRemoteStatus.setText("Status: " + res);
+                            }
+                        });
+                    }
+                });
+            }
+        });
+
+        refreshHeader.run();
+
+        showTranslucentDialog(
+                new AlertDialog.Builder(this)
+                        .setTitle("Remote ADB & Infra Red")
+                        .setView(root)
+                        .setNegativeButton("Tutup", null)
+        );
+    }
+
+    private interface OnRemoteBtnClick {
+        void onPress(int btnCode, String label);
+    }
+
+    private LinearLayout buildRemoteButtonRow(
+            String[] labels,
+            final int[] codes,
+            int[] colors,
+            final OnRemoteBtnClick callback,
+            float density) {
+        LinearLayout row = new LinearLayout(this);
+        row.setOrientation(LinearLayout.HORIZONTAL);
+        LinearLayout.LayoutParams rLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        rLp.bottomMargin = (int) (6 * density);
+        row.setLayoutParams(rLp);
+
+        for (int i = 0; i < labels.length; i++) {
+            final String lbl = labels[i];
+            final int cd = codes[i];
+            final int bgCol = colors[i];
+
+            final TextView btn = new TextView(this);
+            btn.setText(lbl);
+            btn.setTextColor(0xFFFFFFFF);
+            btn.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.5f);
+            btn.setTypeface(Typeface.DEFAULT_BOLD);
+            btn.setGravity(Gravity.CENTER);
+            btn.setPadding((int) (6 * density), (int) (10 * density), (int) (6 * density), (int) (10 * density));
+            btn.setFocusable(true);
+            btn.setFocusableInTouchMode(true);
+            btn.setClickable(true);
+
+            LinearLayout.LayoutParams bLp = new LinearLayout.LayoutParams(
+                    0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
+            if (i < labels.length - 1) bLp.rightMargin = (int) (6 * density);
+            btn.setLayoutParams(bLp);
+
+            final GradientDrawable nb = new GradientDrawable();
+            nb.setCornerRadius(10f * density);
+            nb.setColor(bgCol);
+            nb.setStroke((int) (1f * density), 0x44FFFFFF);
+
+            final GradientDrawable fb = new GradientDrawable();
+            fb.setCornerRadius(10f * density);
+            fb.setColor(0xCC0284C7);
+            fb.setStroke((int) (2.4f * density), 0xFFFDE047);
+
+            btn.setBackground(nb);
+            btn.setOnFocusChangeListener(new View.OnFocusChangeListener() {
+                @Override
+                public void onFocusChange(View v, boolean hasFocus) {
+                    v.setBackground(hasFocus ? fb : nb);
+                    v.animate().scaleX(hasFocus ? 1.04f : 1f).scaleY(hasFocus ? 1.04f : 1f).setDuration(110).start();
+                }
+            });
+            btn.setOnClickListener(new View.OnClickListener() {
+                @Override
+                public void onClick(View v) {
+                    callback.onPress(cd, lbl);
+                }
+            });
+            row.addView(btn);
+        }
+        return row;
     }
 }

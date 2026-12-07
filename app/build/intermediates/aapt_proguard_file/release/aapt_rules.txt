@@ -1,0 +1,17 @@
+-keep class androidx.core.app.CoreComponentFactory { <init>(); }
+-keep class com.crb.tv.AdzanBackgroundService { <init>(); }
+-keep class com.crb.tv.ApkUpdateProvider { <init>(); }
+-keep class com.crb.tv.BootStartReceiver { <init>(); }
+-keep class com.crb.tv.ClockDream { <init>(); }
+-keep class com.crb.tv.HomeKeyService { <init>(); }
+-keep class com.crb.tv.InputKeyService { <init>(); }
+-keep class com.crb.tv.MainActivity { <init>(); }
+-keep class com.crb.tv.ThemeProvider { <init>(); }
+-keep class androidx.recyclerview.widget.RecyclerView { <init>(android.content.Context, android.util.AttributeSet); }
+
+-keep class com.crb.tv.AnimatedGifView { <init>(android.content.Context, android.util.AttributeSet); }
+
+-keep class com.crb.tv.GlassView { <init>(android.content.Context, android.util.AttributeSet); }
+
+-keep class com.crb.tv.RunningTextView { <init>(android.content.Context, android.util.AttributeSet); }
+
