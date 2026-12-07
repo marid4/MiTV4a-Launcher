@@ -25,11 +25,7 @@ android {
 
     defaultConfig {
         applicationId "com.crb.tv"
-<<<<<<< HEAD
         minSdk 23
-=======
-        minSdk 26
->>>>>>> branch 'main' of https://github.com/marid4/MiTV4a-Launcher.git
         targetSdk 34
         versionCode (System.getenv("BUILD_VER") ? System.getenv("BUILD_VER").toInteger() : 17)
         versionName (System.getenv("BUILD_VER") ? ("3.9." + System.getenv("BUILD_VER")) : "3.9.17")
