@@ -24,6 +24,7 @@ import kotlinx.coroutines.launch
 import javax.inject.Inject
 
 enum class HomePlatform(val label: String) {
+    YOUTUBE_MUSIC("YT Music"),
     YOUTUBE("YouTube"),
     JOOX("JOOX")
 }
@@ -47,6 +48,23 @@ enum class HomeMoodChip(
     SLEEP("Tidur", null, "musik pengantar tidur ambient tenang", isJooxChip = true)
 }
 
+enum class YouTubeVideoChip(
+    val label: String,
+    val category: FeedCategory?,
+    val searchQuery: String?
+) {
+    ALL("Semua", FeedCategory.POPULAR, null),
+    SHORTS("Shorts", null, "youtube shorts viral indonesia terbaru"),
+    MUSIC("Musik", null, "video musik indonesia terbaru official"),
+    GAMING("Game", null, "gaming indonesia terbaru"),
+    LIVE("Live", null, "live streaming indonesia sekarang"),
+    NEWS("Berita", null, "berita terkini indonesia hari ini"),
+    SPORTS("Olahraga", null, "highlights sepak bola terbaru"),
+    PODCAST("Podcast", null, "podcast indonesia terbaru"),
+    TECH("Teknologi", null, "review gadget teknologi indonesia"),
+    COOKING("Kuliner", null, "vlog kuliner indonesia")
+}
+
 enum class JooxTab(val label: String, val query: String?) {
     DISCOVER("Discover", null),
     CHARTS("Top Charts", "lagu indonesia terpopuler"),
@@ -57,12 +75,14 @@ enum class JooxTab(val label: String, val query: String?) {
 
 data class HomeUiState(
     val selectedChip: HomeMoodChip = HomeMoodChip.ALL,
+    val selectedYouTubeChip: YouTubeVideoChip = YouTubeVideoChip.ALL,
     val selectedJooxTab: JooxTab = JooxTab.DISCOVER,
     val feedState: Resource<List<MediaItem>> = Resource.Loading,
+    val youtubeVideoFeedState: Resource<List<MediaItem>> = Resource.Loading,
     val jooxFeedState: Resource<List<MediaItem>> = Resource.Loading,
     val youtubeLoggedIn: Boolean = false,
     val jooxLoggedIn: Boolean = false,
-    val activePlatform: HomePlatform = HomePlatform.YOUTUBE
+    val activePlatform: HomePlatform = HomePlatform.YOUTUBE_MUSIC
 )
 
 @HiltViewModel
@@ -89,6 +109,7 @@ class HomeViewModel @Inject constructor(
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
     private var feedJob: Job? = null
+    private var ytVideoJob: Job? = null
     private var jooxJob: Job? = null
 
     init {
@@ -103,6 +124,9 @@ class HomeViewModel @Inject constructor(
                 }
                 if (prevYt != s.youtubeLoggedIn) {
                     loadChip(_uiState.value.selectedChip, forceRefresh = true)
+                    if (_uiState.value.activePlatform == HomePlatform.YOUTUBE) {
+                        loadYouTubeVideoChip(_uiState.value.selectedYouTubeChip, forceRefresh = true)
+                    }
                 }
             }
         }
@@ -111,8 +135,18 @@ class HomeViewModel @Inject constructor(
 
     fun selectPlatform(platform: HomePlatform) {
         _uiState.update { it.copy(activePlatform = platform) }
-        if (platform == HomePlatform.JOOX && _uiState.value.jooxFeedState !is Resource.Success) {
-            loadJooxFeed(_uiState.value.selectedJooxTab)
+        when (platform) {
+            HomePlatform.YOUTUBE -> {
+                if (_uiState.value.youtubeVideoFeedState !is Resource.Success) {
+                    loadYouTubeVideoChip(_uiState.value.selectedYouTubeChip)
+                }
+            }
+            HomePlatform.JOOX -> {
+                if (_uiState.value.jooxFeedState !is Resource.Success) {
+                    loadJooxFeed(_uiState.value.selectedJooxTab)
+                }
+            }
+            HomePlatform.YOUTUBE_MUSIC -> Unit
         }
     }
 
@@ -121,16 +155,21 @@ class HomeViewModel @Inject constructor(
         loadChip(chip, forceRefresh = false)
     }
 
+    fun selectYouTubeChip(chip: YouTubeVideoChip) {
+        _uiState.update { it.copy(selectedYouTubeChip = chip) }
+        loadYouTubeVideoChip(chip, forceRefresh = false)
+    }
+
     fun selectJooxTab(tab: JooxTab) {
         _uiState.update { it.copy(selectedJooxTab = tab) }
         loadJooxFeed(tab)
     }
 
     fun refresh() {
-        if (_uiState.value.activePlatform == HomePlatform.JOOX) {
-            loadJooxFeed(_uiState.value.selectedJooxTab)
-        } else {
-            loadChip(_uiState.value.selectedChip, forceRefresh = true)
+        when (_uiState.value.activePlatform) {
+            HomePlatform.JOOX -> loadJooxFeed(_uiState.value.selectedJooxTab)
+            HomePlatform.YOUTUBE -> loadYouTubeVideoChip(_uiState.value.selectedYouTubeChip, forceRefresh = true)
+            HomePlatform.YOUTUBE_MUSIC -> loadChip(_uiState.value.selectedChip, forceRefresh = true)
         }
     }
 
@@ -145,6 +184,21 @@ class HomeViewModel @Inject constructor(
             }
             flow.collect { res ->
                 _uiState.update { it.copy(feedState = res) }
+            }
+        }
+    }
+
+    private fun loadYouTubeVideoChip(chip: YouTubeVideoChip, forceRefresh: Boolean = false) {
+        ytVideoJob?.cancel()
+        _uiState.update { it.copy(selectedYouTubeChip = chip, youtubeVideoFeedState = Resource.Loading) }
+        ytVideoJob = viewModelScope.launch {
+            val flow = if (chip.category != null) {
+                getYouTubeFeed(chip.category, forceRefresh)
+            } else {
+                searchYouTube(chip.searchQuery.orEmpty(), forceRefresh)
+            }
+            flow.collect { res ->
+                _uiState.update { it.copy(youtubeVideoFeedState = res) }
             }
         }
     }

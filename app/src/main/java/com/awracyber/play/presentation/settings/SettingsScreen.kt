@@ -167,7 +167,7 @@ fun SettingsScreen(
                             .padding(14.dp),
                         verticalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
-                        Text("Theme", style = MaterialTheme.typography.titleMedium, color = MaterialTheme.colorScheme.primary, fontWeight = FontWeight.Bold)
+                        Text("Tema", style = MaterialTheme.typography.titleMedium, color = MaterialTheme.colorScheme.primary, fontWeight = FontWeight.Bold)
                         LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                             items(AppColorTheme.entries) { theme ->
                                 val selected = settings.appThemeName == theme.name
@@ -312,7 +312,7 @@ fun SettingsScreen(
                             horizontalArrangement = Arrangement.SpaceBetween
                         ) {
                             Column(modifier = Modifier.weight(1f)) {
-                                Text("Folder Lagu Manual", style = MaterialTheme.typography.titleMedium, color = TextPrimary)
+                                Text("Folder", style = MaterialTheme.typography.titleMedium, color = TextPrimary)
                                 Text(
                                     if (settings.selectedMusicFolderUris.isEmpty())
                                         "Otomatis scan semua folder musik"
@@ -391,7 +391,7 @@ fun SettingsScreen(
                             .padding(14.dp),
                         verticalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
-                        Text("Efek Audio Hi-Fi (JetAudio Style)", style = MaterialTheme.typography.titleMedium, color = MaterialTheme.colorScheme.primary, fontWeight = FontWeight.Bold)
+                        Text("Efek Audio Hi-Fi", style = MaterialTheme.typography.titleMedium, color = MaterialTheme.colorScheme.primary, fontWeight = FontWeight.Bold)
                         Text("X-Bass, X-Wide Stereo, AGC Gain & Space Reverb", style = MaterialTheme.typography.bodyMedium, color = TextSecondary)
 
                         Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
@@ -465,7 +465,7 @@ fun SettingsScreen(
                             Icon(Icons.Default.GraphicEq, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
                             Spacer(modifier = Modifier.width(8.dp))
                             Column(modifier = Modifier.weight(1f)) {
-                                Text("Equalizer", style = MaterialTheme.typography.titleMedium, color = TextPrimary)
+                                Text("Equalizer 10-Band", style = MaterialTheme.typography.titleMedium, color = TextPrimary)
                                 Text(
                                     "Preset aktif: ${settings.eqPresetName}",
                                     style = MaterialTheme.typography.bodyMedium,
@@ -594,13 +594,13 @@ fun SettingsScreen(
                 SettingsTab.LYRICS -> {
                     SettingSwitchCard(
                         title = "Auto Lyric",
-                        subtitle = "Muat lirik sinkron",
+                        subtitle = "Muat lirik sinkron (.lrc lokal / LRCLIB)",
                         checked = settings.autoLyricsEnabled,
                         onCheckedChange = viewModel::setAutoLyricsEnabled
                     )
 
                     SettingSwitchCard(
-                        title = "Auto-Play Berikutnya (Play Next)",
+                        title = "Auto-Play (Play Next)",
                         subtitle = "Lanjutkan ke item berikutnya di antrean secara otomatis",
                         checked = settings.autoPlayNext,
                         onCheckedChange = viewModel::setAutoPlayNext
@@ -672,7 +672,7 @@ fun SettingsScreen(
                                 onClick = viewModel::checkGitHubUpdate,
                                 colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.primary)
                             ) {
-                                Text("Cek Update", color = CyberBackground, fontWeight = FontWeight.Bold)
+                                Text("Cek Update GitHub", color = CyberBackground, fontWeight = FontWeight.Bold)
                             }
                             if (pendingUpdate != null) {
                                 Button(
@@ -689,7 +689,7 @@ fun SettingsScreen(
                         }
                         Spacer(modifier = Modifier.height(10.dp))
                         Text(
-                            text = "Pemutar audio & video lokal dan online dengan auto lyric",
+                            text = "Pemutar audio & video lokal berbasis Media3 ExoPlayer dengan NewPipeExtractor, YTDLP, Auto Lyric LRCLIB, Equalizer 10-Band, dan Efek Audio Hi-Fi.",
                             style = MaterialTheme.typography.bodyMedium,
                             color = TextSecondary
                         )

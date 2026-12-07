@@ -10,6 +10,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -24,7 +25,10 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Album
 import androidx.compose.material.icons.filled.Audiotrack
+import androidx.compose.material.icons.filled.Bolt
 import androidx.compose.material.icons.filled.Equalizer
+import androidx.compose.material.icons.filled.Favorite
+import androidx.compose.material.icons.filled.FavoriteBorder
 import androidx.compose.material.icons.filled.Mic
 import androidx.compose.material.icons.filled.QueueMusic
 import androidx.compose.material.icons.filled.Radio
@@ -80,7 +84,9 @@ fun HomeScreen(
     val recentlyPlayed by viewModel.recentlyPlayed.collectAsStateWithLifecycle()
 
     val isJoox = state.activePlatform == HomePlatform.JOOX
+    val isYouTubeVideo = state.activePlatform == HomePlatform.YOUTUBE
     val jooxGreen = Color(0xFF00E676)
+    val ytRed = Color(0xFFFF0033)
 
     fun playListItem(item: MediaItem, queue: List<MediaItem>) {
         viewModel.playItem(item, queue)
@@ -97,30 +103,33 @@ fun HomeScreen(
             .fillMaxSize()
             .background(
                 Brush.verticalGradient(
-                    colors = if (isJoox) {
-                        listOf(Color(0xFF0A241A), CyberBackground, CyberBackground)
-                    } else {
-                        listOf(MaterialTheme.colorScheme.secondary.copy(alpha = 0.25f), MaterialTheme.colorScheme.background, MaterialTheme.colorScheme.background)
+                    colors = when {
+                        isJoox -> listOf(Color(0xFF0A241A), CyberBackground, CyberBackground)
+                        isYouTubeVideo -> listOf(Color(0xFF20080C), MaterialTheme.colorScheme.background, MaterialTheme.colorScheme.background)
+                        else -> listOf(MaterialTheme.colorScheme.secondary.copy(alpha = 0.25f), MaterialTheme.colorScheme.background, MaterialTheme.colorScheme.background)
                     }
                 )
             )
     ) {
-        // Top Header (YouTube Music / JOOX Indonesia)
+        // Top Header (YT Music / YouTube / JOOX Indonesia)
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 16.dp, vertical = 12.dp),
+                .padding(horizontal = 16.dp, vertical = 10.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.SpaceBetween
         ) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Box(
                     modifier = Modifier
-                        .size(32.dp)
-                        .clip(CircleShape)
+                        .size(width = if (isYouTubeVideo) 36.dp else 32.dp, height = if (isYouTubeVideo) 26.dp else 32.dp)
+                        .clip(if (isYouTubeVideo) RoundedCornerShape(7.dp) else CircleShape)
                         .background(
-                            if (isJoox) Brush.linearGradient(listOf(jooxGreen, NeonCyan))
-                            else Brush.linearGradient(listOf(Color(0xFFFF0033), NeonPurple))
+                            when {
+                                isJoox -> Brush.linearGradient(listOf(jooxGreen, NeonCyan))
+                                isYouTubeVideo -> Brush.linearGradient(listOf(ytRed, Color(0xFFD50000)))
+                                else -> Brush.linearGradient(listOf(ytRed, NeonPurple))
+                            }
                         ),
                     contentAlignment = Alignment.Center
                 ) {
@@ -128,12 +137,16 @@ fun HomeScreen(
                         imageVector = Icons.Default.PlayArrow,
                         contentDescription = null,
                         tint = if (isJoox) CyberBackground else Color.White,
-                        modifier = Modifier.size(20.dp)
+                        modifier = Modifier.size(19.dp)
                     )
                 }
                 Spacer(modifier = Modifier.width(8.dp))
                 Text(
-                    text = if (isJoox) "JOOX" else "Music",
+                    text = when (state.activePlatform) {
+                        HomePlatform.JOOX -> "JOOX"
+                        HomePlatform.YOUTUBE -> "YouTube"
+                        HomePlatform.YOUTUBE_MUSIC -> "Music"
+                    },
                     style = MaterialTheme.typography.headlineMedium,
                     color = TextPrimary,
                     fontWeight = FontWeight.ExtraBold
@@ -143,7 +156,15 @@ fun HomeScreen(
                     modifier = Modifier
                         .clip(RoundedCornerShape(6.dp))
                         .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.72f))
-                        .border(1.dp, (if (isJoox) jooxGreen else NeonCyan).copy(alpha = 0.55f), RoundedCornerShape(6.dp))
+                        .border(
+                            1.dp,
+                            (when {
+                                isJoox -> jooxGreen
+                                isYouTubeVideo -> ytRed
+                                else -> NeonCyan
+                            }).copy(alpha = 0.55f),
+                            RoundedCornerShape(6.dp)
+                        )
                         .padding(horizontal = 6.dp, vertical = 2.dp)
                 ) {
                     val badge = when {
@@ -155,25 +176,12 @@ fun HomeScreen(
                     Text(
                         badge,
                         style = MaterialTheme.typography.labelSmall,
-                        color = if (isJoox) jooxGreen else NeonCyan,
+                        color = when {
+                            isJoox -> jooxGreen
+                            isYouTubeVideo -> Color(0xFFFF6B81)
+                            else -> NeonCyan
+                        },
                         fontWeight = FontWeight.Bold
-                    )
-                }
-                Spacer(modifier = Modifier.width(8.dp))
-                Box(
-                    modifier = Modifier
-                        .clip(RoundedCornerShape(8.dp))
-                        .background(NeonPurple.copy(alpha = 0.25f))
-                        .clickable {
-                            val next = if (isJoox) HomePlatform.YOUTUBE else HomePlatform.JOOX
-                            viewModel.selectPlatform(next)
-                        }
-                        .padding(horizontal = 8.dp, vertical = 4.dp)
-                ) {
-                    Text(
-                        text = if (isJoox) "Ke YouTube" else "Ke JOOX",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.primary
                     )
                 }
             }
@@ -182,7 +190,58 @@ fun HomeScreen(
                     Icon(Icons.Default.Search, contentDescription = "Cari", tint = TextPrimary)
                 }
                 IconButton(onClick = viewModel::refresh) {
-                    Icon(Icons.Default.Refresh, contentDescription = "Muat Ulang", tint = if (isJoox) jooxGreen else NeonCyan)
+                    Icon(
+                        Icons.Default.Refresh,
+                        contentDescription = "Muat Ulang",
+                        tint = when {
+                            isJoox -> jooxGreen
+                            isYouTubeVideo -> Color(0xFFFF6B81)
+                            else -> NeonCyan
+                        }
+                    )
+                }
+            }
+        }
+
+        // 3-Platform Switcher Pills (YT Music | YouTube | JOOX)
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 16.dp)
+                .padding(bottom = 10.dp),
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            HomePlatform.entries.forEach { platform ->
+                val active = state.activePlatform == platform
+                val accent = when (platform) {
+                    HomePlatform.JOOX -> jooxGreen
+                    HomePlatform.YOUTUBE -> ytRed
+                    HomePlatform.YOUTUBE_MUSIC -> MaterialTheme.colorScheme.primary
+                }
+                Box(
+                    modifier = Modifier
+                        .weight(1f)
+                        .clip(RoundedCornerShape(10.dp))
+                        .background(
+                            if (active) accent.copy(alpha = 0.22f)
+                            else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f)
+                        )
+                        .border(
+                            1.dp,
+                            if (active) accent else Color.White.copy(alpha = 0.14f),
+                            RoundedCornerShape(10.dp)
+                        )
+                        .clickable { viewModel.selectPlatform(platform) }
+                        .padding(vertical = 7.dp),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Text(
+                        text = platform.label,
+                        style = MaterialTheme.typography.labelMedium,
+                        color = if (active) TextPrimary else TextSecondary,
+                        fontWeight = if (active) FontWeight.Bold else FontWeight.Medium,
+                        maxLines = 1
+                    )
                 }
             }
         }
@@ -489,6 +548,96 @@ fun HomeScreen(
                                 onClick = { playListItem(item, items) },
                                 onToggleFavorite = { viewModel.toggleFavorite(item) },
                                 modifier = Modifier.padding(horizontal = 16.dp)
+                            )
+                        }
+                    }
+                }
+            }
+            return@Column
+        }
+
+        if (isYouTubeVideo) {
+            // Authentic YouTube Android Category Chips
+            LazyRow(
+                contentPadding = PaddingValues(horizontal = 16.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                items(YouTubeVideoChip.entries) { chip ->
+                    val selected = state.selectedYouTubeChip == chip
+                    FilterChip(
+                        selected = selected,
+                        onClick = { viewModel.selectYouTubeChip(chip) },
+                        label = {
+                            Text(
+                                text = chip.label,
+                                fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium
+                            )
+                        },
+                        colors = FilterChipDefaults.filterChipColors(
+                            selectedContainerColor = TextPrimary,
+                            selectedLabelColor = CyberBackground,
+                            containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.78f),
+                            labelColor = TextPrimary
+                        ),
+                        border = FilterChipDefaults.filterChipBorder(
+                            enabled = true,
+                            selected = selected,
+                            borderColor = Color.White.copy(alpha = 0.14f),
+                            selectedBorderColor = TextPrimary
+                        )
+                    )
+                }
+            }
+
+            Spacer(modifier = Modifier.height(8.dp))
+
+            when (val ytFeed = state.youtubeVideoFeedState) {
+                is Resource.Loading -> CyberLoadingView("Memuat beranda YouTube...")
+                is Resource.Empty -> CyberEmptyView(
+                    title = "Beranda Kosong",
+                    subtitle = "Tidak ada video untuk kategori ini.",
+                    actionLabel = "Muat Ulang",
+                    onAction = viewModel::refresh
+                )
+                is Resource.Error -> CyberErrorView(
+                    message = ytFeed.message,
+                    onRetry = viewModel::refresh
+                )
+                is Resource.Success -> {
+                    val allVideos = ytFeed.data
+                    val topVideos = allVideos.take(2)
+                    val shortsItems = allVideos.drop(2).take(8).ifEmpty { allVideos }
+                    val remainingVideos = allVideos.drop(2)
+
+                    LazyColumn(
+                        modifier = Modifier.fillMaxSize(),
+                        contentPadding = PaddingValues(bottom = 110.dp),
+                        verticalArrangement = Arrangement.spacedBy(18.dp)
+                    ) {
+                        items(topVideos, key = { "yt_top_${it.id}" }) { video ->
+                            YouTubeAuthenticVideoCard(
+                                item = video,
+                                isFavorite = video.id in favoriteIds,
+                                onClick = { playListItem(video, allVideos) },
+                                onToggleFavorite = { viewModel.toggleFavorite(video) }
+                            )
+                        }
+
+                        if (shortsItems.isNotEmpty()) {
+                            item {
+                                YouTubeShortsShelf(
+                                    shorts = shortsItems,
+                                    onItemClick = { shortItem -> playListItem(shortItem, allVideos) }
+                                )
+                            }
+                        }
+
+                        items(remainingVideos, key = { "yt_rest_${it.id}" }) { video ->
+                            YouTubeAuthenticVideoCard(
+                                item = video,
+                                isFavorite = video.id in favoriteIds,
+                                onClick = { playListItem(video, allVideos) },
+                                onToggleFavorite = { viewModel.toggleFavorite(video) }
                             )
                         }
                     }
@@ -1054,5 +1203,206 @@ private fun YtMusicWideVideoCard(
             maxLines = 1,
             overflow = TextOverflow.Ellipsis
         )
+    }
+}
+
+
+@Composable
+private fun YouTubeAuthenticVideoCard(
+    item: MediaItem,
+    isFavorite: Boolean,
+    onClick: () -> Unit,
+    onToggleFavorite: () -> Unit
+) {
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clickable(onClick = onClick)
+    ) {
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .aspectRatio(16f / 9f)
+                .background(CyberSurface)
+        ) {
+            if (!item.thumbnailUrl.isNullOrBlank()) {
+                AsyncImage(
+                    model = item.thumbnailUrl,
+                    contentDescription = item.title,
+                    contentScale = ContentScale.Crop,
+                    modifier = Modifier.fillMaxSize()
+                )
+            } else {
+                Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                    Icon(Icons.Default.PlayArrow, contentDescription = null, tint = Color(0xFFFF0033), modifier = Modifier.size(48.dp))
+                }
+            }
+            if (item.durationText.isNotBlank()) {
+                Box(
+                    modifier = Modifier
+                        .align(Alignment.BottomEnd)
+                        .padding(8.dp)
+                        .clip(RoundedCornerShape(4.dp))
+                        .background(Color.Black.copy(alpha = 0.82f))
+                        .padding(horizontal = 6.dp, vertical = 2.dp)
+                ) {
+                    Text(
+                        text = item.durationText,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = Color.White,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                }
+            }
+        }
+
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 12.dp, vertical = 10.dp),
+            verticalAlignment = Alignment.Top
+        ) {
+            val initial = item.artistOrChannel.trim().firstOrNull()?.uppercaseChar()?.toString() ?: "Y"
+            Box(
+                modifier = Modifier
+                    .size(38.dp)
+                    .clip(CircleShape)
+                    .background(Brush.linearGradient(listOf(Color(0xFFFF0033), NeonPurple))),
+                contentAlignment = Alignment.Center
+            ) {
+                Text(
+                    text = initial,
+                    style = MaterialTheme.typography.titleMedium,
+                    color = Color.White,
+                    fontWeight = FontWeight.Bold
+                )
+            }
+            Spacer(modifier = Modifier.width(12.dp))
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = item.title,
+                    style = MaterialTheme.typography.titleMedium,
+                    color = TextPrimary,
+                    fontWeight = FontWeight.SemiBold,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis
+                )
+                Spacer(modifier = Modifier.height(2.dp))
+                Text(
+                    text = "${item.artistOrChannel}${if (item.durationText.isNotBlank()) " • ${item.durationText}" else ""}",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = TextSecondary,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+            IconButton(
+                onClick = onToggleFavorite,
+                modifier = Modifier.size(32.dp)
+            ) {
+                Icon(
+                    imageVector = if (isFavorite) Icons.Default.Favorite else Icons.Default.FavoriteBorder,
+                    contentDescription = "Favorite",
+                    tint = if (isFavorite) Color(0xFFFF0033) else TextSecondary,
+                    modifier = Modifier.size(18.dp)
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun YouTubeShortsShelf(
+    shorts: List<MediaItem>,
+    onItemClick: (MediaItem) -> Unit
+) {
+    Column(modifier = Modifier.fillMaxWidth()) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 16.dp, vertical = 6.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Box(
+                modifier = Modifier
+                    .size(24.dp)
+                    .clip(RoundedCornerShape(6.dp))
+                    .background(Color(0xFFFF0033)),
+                contentAlignment = Alignment.Center
+            ) {
+                Icon(
+                    imageVector = Icons.Default.Bolt,
+                    contentDescription = null,
+                    tint = Color.White,
+                    modifier = Modifier.size(16.dp)
+                )
+            }
+            Spacer(modifier = Modifier.width(8.dp))
+            Text(
+                text = "Shorts",
+                style = MaterialTheme.typography.titleLarge,
+                color = TextPrimary,
+                fontWeight = FontWeight.ExtraBold
+            )
+        }
+
+        Spacer(modifier = Modifier.height(6.dp))
+
+        LazyRow(
+            contentPadding = PaddingValues(horizontal = 16.dp),
+            horizontalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            items(shorts, key = { "yt_short_${it.id}" }) { item ->
+                Box(
+                    modifier = Modifier
+                        .width(148.dp)
+                        .height(242.dp)
+                        .clip(RoundedCornerShape(12.dp))
+                        .background(CyberSurface)
+                        .clickable { onItemClick(item) }
+                ) {
+                    if (!item.thumbnailUrl.isNullOrBlank()) {
+                        AsyncImage(
+                            model = item.thumbnailUrl,
+                            contentDescription = item.title,
+                            contentScale = ContentScale.Crop,
+                            modifier = Modifier.fillMaxSize()
+                        )
+                    }
+                    Box(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .background(
+                                Brush.verticalGradient(
+                                    colors = listOf(Color.Transparent, Color.Black.copy(alpha = 0.85f)),
+                                    startY = 180f
+                                )
+                            )
+                    )
+                    Column(
+                        modifier = Modifier
+                            .align(Alignment.BottomStart)
+                            .padding(10.dp)
+                    ) {
+                        Text(
+                            text = item.title,
+                            style = MaterialTheme.typography.labelMedium,
+                            color = Color.White,
+                            fontWeight = FontWeight.Bold,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                        Spacer(modifier = Modifier.height(2.dp))
+                        Text(
+                            text = item.artistOrChannel,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = Color.White.copy(alpha = 0.78f),
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                }
+            }
+        }
     }
 }

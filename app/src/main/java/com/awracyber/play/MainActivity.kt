@@ -2,6 +2,7 @@ package com.awracyber.play
 
 import android.app.PictureInPictureParams
 import android.content.Context
+import android.content.Intent
 import android.content.res.Configuration
 import android.os.Build
 import android.os.Bundle
@@ -110,7 +111,13 @@ class MainActivity : ComponentActivity() {
                 AwraMainShell(
                     playbackManager = playbackManager,
                     isInPipMode = isInPipMode,
-                    onEnterPip = { enterVideoPip() }
+                    onEnterPip = { enterVideoPip() },
+                    onExitApp = {
+                        playbackManager.pause()
+                        stopService(Intent(this@MainActivity, com.awracyber.play.presentation.player.service.FloatingLyricsService::class.java))
+                        stopService(Intent(this@MainActivity, com.awracyber.play.presentation.player.service.AwraMediaSessionService::class.java))
+                        finishAndRemoveTask()
+                    }
                 )
 
                 CyberSplashOverlay(
